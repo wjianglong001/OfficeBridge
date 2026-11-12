@@ -18,6 +18,7 @@ export class TableMcp {
         signal: AbortSignal;
         parameterErrors: number;
         blocked: boolean;
+        onFailure?: ((message: string) => void) | undefined;
         onParameterLimit?:
           ((message: string, code: string) => void) | undefined;
       }
@@ -145,6 +146,10 @@ export class TableMcp {
                 ? 'read_parameters_failed'
                 : 'tool_parameters_failed',
             );
+          if (!(error instanceof ToolParameterError))
+            active?.onFailure?.(
+              error instanceof Error ? error.message : '表格工具失败。',
+            );
         }
       } else
         reply(200, {
@@ -172,6 +177,7 @@ export class TableMcp {
     task: TableTask,
     signal: AbortSignal,
     onParameterLimit?: (message: string, code: string) => void,
+    onFailure?: (message: string) => void,
   ) {
     this.successfulCalls = 0;
     this.active = {
@@ -180,6 +186,7 @@ export class TableMcp {
       parameterErrors: 0,
       blocked: false,
       onParameterLimit,
+      onFailure,
     };
   }
   async waitUntilReady(timeoutMs = 10000) {

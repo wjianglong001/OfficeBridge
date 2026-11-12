@@ -22,6 +22,7 @@ OfficeBridge 是连接办公软件和用户本地 AI Agent 的轻量桥接项目
 
 ## 开发约定
 
+- 豆包原生 MCP 为用户授权的独立试验，通过 `--doubao-mcp` 或 `OFFICEBRIDGE_DOUBAO_TRANSPORT=mcp` 启用。默认入口继续使用云端结构化请求。试验允许首次发送时创建本会话专用原生 HTTP MCP 连接器和临时空目录执行环境，关闭会话时清理拥有的连接器；禁止修改其他连接器。模型请求仍须遵循额度授权要求。WPS 侧栏发起、方案校验、点击应用及回读规则同上。
 - 使用 TypeScript、Node.js 和 npm；初始化保持单一 package.json，避免过早拆包。
 - `apps/bridge`：本机 HTTP 桥接进程；只绑定 127.0.0.1。
 - `apps/wps-addin`：WPS JS 加载项源文件；保持宿主脚本兼容嵌入式浏览器。

@@ -3,9 +3,12 @@ import type { AgentAdapter, AgentEvent, AgentRequest } from './index.js';
 import { tableTools, tableInstructions } from './table-tools.js';
 import { connectDoubao, type DoubaoDriver } from './doubao-driver.js';
 import { createTableTask } from './table-task.js';
+import { TableMcp } from './table-mcp.js';
+import type { NativeMcpEndpoint } from './doubao-native-mcp.js';
 
 interface Conversation {
   driver: DoubaoDriver;
+  gateway?: TableMcp;
   nativeId?: string;
   busy: boolean;
   broken: boolean;
@@ -136,16 +139,21 @@ export class DoubaoAdapter implements AgentAdapter {
   private conversations = new Map<string, Conversation>();
   private disposed = false;
   constructor(
-    private options: { connect?: () => Promise<DoubaoDriver> } = {},
+    private options: {
+      connect?: (mcp?: NativeMcpEndpoint) => Promise<DoubaoDriver>;
+      nativeMcp?: boolean;
+    } = {},
   ) {}
 
-  private connect() {
-    return (this.options.connect ?? connectDoubao)();
+  private connect(mcp?: NativeMcpEndpoint) {
+    return this.options.connect
+      ? this.options.connect(mcp)
+      : connectDoubao(mcp ? { mcp } : {});
   }
   async probe() {
     try {
       const driver = await this.connect();
-      driver.close();
+      await driver.close();
       return { available: true };
     } catch (error) {
       return {
@@ -164,13 +172,26 @@ export class DoubaoAdapter implements AgentAdapter {
       (!replaceId || !this.conversations.has(replaceId))
     )
       throw new Error('打开的豆包会话过多，请关闭其他侧栏。');
-    const driver = await this.connect();
+    const gateway = this.options.nativeMcp ? new TableMcp() : undefined;
+    let driver: DoubaoDriver;
+    try {
+      driver = await this.connect(await gateway?.start());
+    } catch (error) {
+      gateway?.close();
+      throw error;
+    }
     if (this.disposed) {
-      driver.close();
+      gateway?.close();
+      await driver.close();
       throw new Error('桥接服务已关闭。');
     }
     const id = randomUUID();
-    this.conversations.set(id, { driver, broken: false, busy: false });
+    this.conversations.set(id, {
+      driver,
+      ...(gateway ? { gateway } : {}),
+      broken: false,
+      busy: false,
+    });
     return { id };
   }
   async closeConversation(id: string) {
@@ -180,11 +201,13 @@ export class DoubaoAdapter implements AgentAdapter {
     session.broken = true;
     session.abort?.abort();
     if (session.busy) await session.driver.cancel().catch(() => false);
-    session.driver.close();
+    session.gateway?.close();
+    await session.driver.close();
   }
   dispose() {
     this.disposed = true;
-    for (const id of this.conversations.keys()) void this.closeConversation(id);
+    for (const id of this.conversations.keys())
+      void this.closeConversation(id).catch(() => {});
   }
 
   async *run(request: AgentRequest): AsyncIterable<AgentEvent> {
@@ -237,6 +260,12 @@ export class DoubaoAdapter implements AgentAdapter {
     let nativePending: Promise<unknown> | undefined;
     let nativeSettled = true;
     let nativeConfirmed = true;
+    let toolFailure = '';
+    const stopForTool = (message: string) => {
+      toolFailure ||= message;
+      controller.abort();
+    };
+    session.gateway?.bind(task, controller.signal, stopForTool, stopForTool);
     // Bind to the user task/snapshot, rather than changing the nonce for every
     // tool result. Never reuse it for a later user task in the same native chat.
     const requestId = randomUUID();
@@ -270,13 +299,18 @@ export class DoubaoAdapter implements AgentAdapter {
     // The promise can reject while the generator is paused at a yield.
     void stopped.catch(() => {});
     try {
-      yield { type: 'status', message: '豆包正在处理…' };
+      yield {
+        type: 'status',
+        message: session.gateway
+          ? '豆包原生 MCP 正在处理；若出现权限确认，请在豆包客户端确认。'
+          : '豆包正在处理…',
+      };
       let message: unknown = {
         type: 'user',
         requirement: request.prompt,
         operationFeedback: request.operationFeedback ?? '',
         ranges: task.run('officebridge_list_ranges', {}),
-        tools: tableTools,
+        ...(session.gateway ? {} : { tools: tableTools }),
       };
       for (let round = 0; round < 8; round++) {
         if (controller.signal.aborted) throw new Error('cancelled');
@@ -288,7 +322,10 @@ export class DoubaoAdapter implements AgentAdapter {
             JSON.stringify({
               protocol: 'officebridge/1',
               requestId,
-              instructions,
+              instructions: session.gateway
+                ? tableInstructions +
+                  '通过本会话的 OfficeBridge MCP 工具处理本轮数据。只使用这些表格工具，数值统计调用 summarize，修改必须调用方案工具。工具仅生成待应用方案，用户点击应用后 WPS 才写入。中文简洁回复。'
+                : instructions,
               ...(message as object),
             }),
             session.nativeId,
@@ -326,7 +363,9 @@ export class DoubaoAdapter implements AgentAdapter {
           };
         let frame: any;
         try {
-          frame = parseDoubaoFrame(result.text, requestId);
+          frame = session.gateway
+            ? { type: 'final', text: result.text }
+            : parseDoubaoFrame(result.text, requestId);
         } catch (error) {
           if (!(error instanceof DoubaoFrameFormatError)) throw error;
           if (formatCorrections++ >= 2) throw error;
@@ -349,6 +388,7 @@ export class DoubaoAdapter implements AgentAdapter {
           return;
         }
         if (frame.type === 'final') {
+          if (session.gateway) count = session.gateway.successfulCalls;
           const proposal = task.proposal();
           yield { type: 'text', text: frame.text };
           if (controller.signal.aborted) throw new Error('cancelled');
@@ -415,9 +455,11 @@ export class DoubaoAdapter implements AgentAdapter {
         yield {
           type: 'error',
           code: session.broken ? 'conversation_lost' : 'cancelled',
-          message: session.broken
-            ? '已停止等待，但未确认豆包任务已停止。请开启新对话；未发布修改方案。'
-            : '已停止，未发布修改方案。',
+          message:
+            toolFailure ||
+            (session.broken
+              ? '已停止等待，但未确认豆包任务已停止。请开启新对话；未发布修改方案。'
+              : '已停止，未发布修改方案。'),
         };
       } else {
         // A transport failure may follow an accepted native send. Never resend it.
@@ -441,7 +483,11 @@ export class DoubaoAdapter implements AgentAdapter {
     } finally {
       request.signal.removeEventListener('abort', abort);
       controller.signal.removeEventListener('abort', cancel);
-      if (session.broken) session.driver.close();
+      session.gateway?.clear();
+      if (session.broken) {
+        session.gateway?.close();
+        await session.driver.close();
+      }
       session.busy = false;
       delete session.abort;
     }

@@ -12,6 +12,10 @@ import {
   sendChatCompletion,
 } from '../vendor/doubao-cli/protocol.mjs';
 import { readTurn, stopTurn } from '../vendor/doubao-cli/turns.mjs';
+import {
+  DoubaoNativeMcp,
+  type NativeMcpEndpoint,
+} from './doubao-native-mcp.js';
 
 export interface DoubaoDriver {
   readonly conversationId: string | undefined;
@@ -25,7 +29,7 @@ export interface DoubaoDriver {
     readbackMs?: number;
   }>;
   cancel(): Promise<boolean>;
-  close(): void;
+  close(): void | Promise<void>;
 }
 export type DoubaoRpc = Pick<
   DoubaoCdp,
@@ -81,10 +85,19 @@ class NativeDoubaoDriver implements DoubaoDriver {
   private active = false;
   private inFlight = false;
   private stopping: Promise<boolean> | undefined;
+  private nativeMcp: DoubaoNativeMcp | undefined;
+  private cancelled = false;
   constructor(
     private client: DoubaoRpc,
     private account: string,
-  ) {}
+    mcp?: NativeMcpEndpoint,
+  ) {
+    if (mcp)
+      this.nativeMcp = new DoubaoNativeMcp(client, mcp, async () => {
+        if ((await fingerprint(client)) !== account)
+          throw new Error('account_changed');
+      });
+  }
   get conversationId() {
     return this.nativeId;
   }
@@ -94,18 +107,32 @@ class NativeDoubaoDriver implements DoubaoDriver {
       throw new Error('account_changed');
   }
 
-  private async completedReply(runId: string) {
-    const started = performance.now();
+  private async completedReply(runId: string, wait = false) {
+    let readbackMs = 0;
     await this.identity();
     if (!this.nativeId || !/^\d{12,24}$/.test(runId))
       throw new Error('native_reply_not_confirmed');
-    const { result: stored } = await withApp(app, () =>
-      readTurn(this.client, this.nativeId!, {
-        runId,
-        receipt: this.receipt,
-        deadline: Date.now() + 10000,
-      }),
-    );
+    const deadline = Date.now() + (wait ? 90000 : 10000);
+    let stored: any;
+    do {
+      if (this.cancelled || this.closed) throw new Error('cancelled');
+      const readStarted = performance.now();
+      ({ result: stored } = await withApp(app, () =>
+        readTurn(this.client, this.nativeId!, {
+          runId,
+          receipt: this.receipt,
+          deadline,
+        }),
+      ));
+      readbackMs += performance.now() - readStarted;
+      if (
+        !wait ||
+        !['running', 'waiting_input'].includes(stored.status) ||
+        Date.now() >= deadline
+      )
+        break;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    } while (true);
     await this.identity();
     if (
       stored?.conversationId !== this.nativeId ||
@@ -120,7 +147,7 @@ class NativeDoubaoDriver implements DoubaoDriver {
       conversationId: this.nativeId,
       runId,
       text: stored.reply.text,
-      readbackMs: Math.round(performance.now() - started),
+      readbackMs: Math.round(readbackMs),
     };
   }
 
@@ -129,10 +156,13 @@ class NativeDoubaoDriver implements DoubaoDriver {
       throw new Error('native_conversation_mismatch');
     await this.identity();
     this.active = true;
+    this.cancelled = false;
     this.inFlight = true;
     this.stopping = undefined;
     this.receipt = undefined;
     try {
+      const native = await this.nativeMcp?.prepare(conversationId);
+      if (this.cancelled || this.closed) throw new Error('cancelled');
       const result = await withApp(app, () =>
         sendChatCompletion(this.client, {
           conversationId,
@@ -145,7 +175,22 @@ class NativeDoubaoDriver implements DoubaoDriver {
           permission: 'AlwaysAsk',
           localConnectors: [],
           sharedFolderPath: [],
-          taskContext: doubaoCloudContext,
+          taskContext: native
+            ? {
+                runtime: 'local',
+                projectId: '',
+                previousProjectId: '',
+                projectContext: {},
+                previousAgentParam: conversationId
+                  ? {
+                      runtime_type: 2,
+                      sandbox_auth_type: 0,
+                      workspace: native.workspace,
+                    }
+                  : {},
+              }
+            : doubaoCloudContext,
+          ...native,
           debug: false,
           onReceipt: (receipt: any) => {
             this.receipt = receipt;
@@ -179,9 +224,9 @@ class NativeDoubaoDriver implements DoubaoDriver {
       if ('recovered' in result) return result.recovered;
       await this.identity();
       if (
-        !result.completed ||
-        result.waitingInput ||
-        result.handoffs?.length ||
+        (!result.completed && !this.nativeMcp) ||
+        (!this.nativeMcp && result.waitingInput) ||
+        (!this.nativeMcp && result.handoffs?.length) ||
         !result.conversationId ||
         !result.runId ||
         typeof result.answer !== 'string'
@@ -194,16 +239,17 @@ class NativeDoubaoDriver implements DoubaoDriver {
       )
         throw new Error('native_conversation_mismatch');
       this.nativeId = result.conversationId;
-      this.inFlight = false;
+      if (!this.nativeMcp) this.inFlight = false;
       // The desktop stream can omit text deltas, and brief is only a preview.
       // Read the exact completed turn, never another chat or an inferred turn.
-      return await this.completedReply(String(result.runId));
+      return await this.completedReply(String(result.runId), !!this.nativeMcp);
     } finally {
       this.active = false;
     }
   }
 
   cancel(): Promise<boolean> {
+    this.cancelled = true;
     if (this.stopping) return this.stopping;
     this.stopping = (async () => {
       if (!this.inFlight) return true;
@@ -229,12 +275,20 @@ class NativeDoubaoDriver implements DoubaoDriver {
 
   close() {
     this.closed = true;
-    this.client.close();
+    if (!this.nativeMcp) {
+      this.client.close();
+      return;
+    }
+    return this.nativeMcp.close().finally(() => this.client.close());
   }
 }
 
 export async function connectDoubao(
-  options: { endpoint?: string; client?: DoubaoRpc } = {},
+  options: {
+    endpoint?: string;
+    client?: DoubaoRpc;
+    mcp?: NativeMcpEndpoint;
+  } = {},
 ): Promise<DoubaoDriver> {
   let client: DoubaoRpc | undefined;
   let endpoint: string;
@@ -252,7 +306,7 @@ export async function connectDoubao(
     const account = await fingerprint(client);
     // Metadata only: validates the native protocol's non-secret app identity.
     await withApp(app, () => runtimeParameters(client));
-    return new NativeDoubaoDriver(client, account);
+    return new NativeDoubaoDriver(client, account, options.mcp);
   } catch (error) {
     client?.close();
     if (error instanceof DoubaoSetupError) throw error;

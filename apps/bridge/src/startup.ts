@@ -15,6 +15,7 @@ export function parseStartupOptions(args: string[]) {
   let portText = process.env.OFFICEBRIDGE_PORT ?? String(DEFAULT_PORT);
   let open = isSea();
   let help = false;
+  let nativeMcp = process.env.OFFICEBRIDGE_DOUBAO_TRANSPORT === 'mcp';
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === '--port') {
@@ -23,6 +24,7 @@ export function parseStartupOptions(args: string[]) {
       portText = value;
     } else if (arg === '--open') open = true;
     else if (arg === '--no-open') open = false;
+    else if (arg === '--doubao-mcp') nativeMcp = true;
     else if (arg === '--help' || arg === '-h') help = true;
     else throw new Error(`未知启动参数：${arg}`);
   }
@@ -34,7 +36,7 @@ export function parseStartupOptions(args: string[]) {
     port > 65535
   )
     throw new Error('端口必须是 1 到 65535 之间的整数。');
-  return { port, open, help };
+  return { port, open, help, nativeMcp };
 }
 
 function openBrowser(url: string) {
@@ -64,7 +66,10 @@ function openBrowser(url: string) {
   child.unref();
 }
 
-async function existingBridge(base: string): Promise<boolean> {
+async function existingBridge(
+  base: string,
+  nativeMcp: boolean,
+): Promise<boolean> {
   try {
     const response = await fetch(`${base}/api/v1/health`, {
       signal: AbortSignal.timeout(1500),
@@ -75,7 +80,8 @@ async function existingBridge(base: string): Promise<boolean> {
     return (
       body.service === 'office-bridge' &&
       body.status === 'ok' &&
-      body.protocolVersion === PROTOCOL_VERSION
+      body.protocolVersion === PROTOCOL_VERSION &&
+      (body.doubaoTransport === 'mcp') === nativeMcp
     );
   } catch {
     return false;
@@ -88,9 +94,10 @@ export async function startBridge(args = process.argv.slice(2)) {
     return;
   }
   const options = parseStartupOptions(args);
+  if (options.nativeMcp) process.env.OFFICEBRIDGE_DOUBAO_TRANSPORT = 'mcp';
   if (options.help) {
     console.info(
-      'OfficeBridge · 办公桥\n用法：OfficeBridge.exe [--port 4318] [--no-open | --open]\nnpm start -- [--port 4318] [--open]\nOfficeBridge.exe --start-doubao：显式启动豆包本机连接；运行中的豆包不会被终止。\n默认端口 4318；exe 自动打开 WPS 安装页，npm 默认不打开浏览器。',
+      'OfficeBridge · 办公桥\n用法：OfficeBridge.exe [--port 4318] [--no-open | --open] [--doubao-mcp]\nnpm start -- [--port 4318] [--open]\nOfficeBridge.exe --start-doubao：显式启动豆包本机连接；运行中的豆包不会被终止。\n默认端口 4318；exe 自动打开 WPS 安装页，npm 默认不打开浏览器。',
     );
     return;
   }
@@ -113,9 +120,9 @@ export async function startBridge(args = process.argv.slice(2)) {
     });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
-    if (!(await existingBridge(base))) {
+    if (!(await existingBridge(base, options.nativeMcp))) {
       throw new Error(
-        `端口 ${options.port} 已被其他程序或不兼容的服务占用。请先检查占用情况，或使用 --port 指定其他端口；更换端口后需重新安装加载项。`,
+        `端口 ${options.port} 已被其他程序、不兼容或豆包模式不同的服务占用。请先退出旧办公桥后台，或使用 --port 指定其他端口；更换端口后需重新安装加载项。`,
       );
     }
     console.info(`OfficeBridge 已在运行，本次复用现有服务：${base}`);
@@ -125,6 +132,10 @@ export async function startBridge(args = process.argv.slice(2)) {
   }
 
   console.info('OfficeBridge · 办公桥 已启动');
+  if (options.nativeMcp)
+    console.info(
+      '豆包原生 MCP 试验模式已启用。首次发送时注册本会话连接器，权限确认在豆包客户端进行。',
+    );
   console.info(`服务地址：${base}`);
   console.info(`WPS 安装页面：${installUrl}`);
   console.info('首次使用：在安装页面点击安装，然后重新打开 WPS 表格。');

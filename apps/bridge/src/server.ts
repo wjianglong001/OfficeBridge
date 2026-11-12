@@ -111,7 +111,13 @@ export function createBridgeServer(
       options.adapters ??
       (options.adapter
         ? [options.adapter]
-        : [new CodexAdapter(), new WorkBuddyAdapter(), new DoubaoAdapter()])
+        : [
+            new CodexAdapter(),
+            new WorkBuddyAdapter(),
+            new DoubaoAdapter({
+              nativeMcp: process.env.OFFICEBRIDGE_DOUBAO_TRANSPORT === 'mcp',
+            }),
+          ])
     ).map((adapter) => [adapter.id, adapter]),
   );
   const token = randomBytes(32).toString('hex');
@@ -201,7 +207,12 @@ export function createBridgeServer(
         status: 'ok',
         protocolVersion: PROTOCOL_VERSION,
       };
-      json(response, 200, health);
+      json(response, 200, {
+        ...health,
+        ...(process.env.OFFICEBRIDGE_DOUBAO_TRANSPORT === 'mcp'
+          ? { doubaoTransport: 'mcp' }
+          : {}),
+      });
       return;
     }
     if (path === '/api/v1/agents') {
