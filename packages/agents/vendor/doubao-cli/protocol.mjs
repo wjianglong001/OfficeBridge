@@ -306,7 +306,7 @@ const SEND_EXPRESSION = `(async () => {
         sse_recv_event_options: { support_chunk_delta: true },
         conversation_init_option: !args.conversationId ? JSON.parse(args.ext.conversation_init_option) : undefined,
         conversation_init_ext: !args.conversationId
-          ? { model_item_key: args.model.key, reasoning_effort: args.reasoningEffort || '5', mode_id: '3',
+          ? { model_item_key: args.model.key, reasoning_effort: args.reasoningEffort || undefined, mode_id: '3',
             ...(args.ext ? { agent_task_param: JSON.stringify(JSON.parse(args.ext.general_task_param).agent_task_param) } : {}) }
           : undefined,
         model_config: args.reasoningEffort
@@ -446,6 +446,8 @@ const MODIFY_EXPRESSION = `(async () => {
   const resp = await fetch(args.url, {
     method: 'POST',
     credentials: 'include',
+    redirect: 'error',
+    signal: AbortSignal.timeout(10000),
     headers: { 'content-type': 'application/json; encoding=utf-8' },
     body: JSON.stringify({
       cmd: 1114,
@@ -456,7 +458,7 @@ const MODIFY_EXPRESSION = `(async () => {
           bot_conversation_type: 3,
           mode_id: '3',
           model_item_key: args.modelKey,
-          reasoning_effort: args.reasoningEffort || '5',
+          reasoning_effort: args.reasoningEffort || undefined,
         },
       },
       sequence_id: crypto.randomUUID(),
@@ -464,16 +466,12 @@ const MODIFY_EXPRESSION = `(async () => {
       version: '1',
     }),
   });
-  let detail = '';
-  try { detail = await resp.text(); } catch {}
   let statusCode = null;
-  let statusDesc = '';
   try {
-    const payload = JSON.parse(detail);
+    const payload = await resp.json();
     statusCode = payload?.status_code ?? null;
-    statusDesc = payload?.status_desc || '';
   } catch {}
-  return { status: resp.status, statusCode, statusDesc, detail: detail.slice(0, 200) };
+  return { status: resp.status, statusCode };
 })()`;
 
 function buildExpression(template, args) {
@@ -582,12 +580,12 @@ export async function switchConversationModel(client, conversationId, modelKey, 
     reasoningEffort: reasoningEffort || null,
   }));
   if (!result || result.status !== 200) {
-    throw new Error(`Doubao model switch failed: HTTP ${result?.status} ${result?.detail || ''}`.trim());
+    throw new Error(`Doubao model switch failed: HTTP ${result?.status}`);
   }
   // The API reports application-level failures with HTTP 200; status_code 0
   // means success (e.g. omitting model_item_key returns 712012002).
-  if (result.statusCode) {
-    throw new Error(`Doubao model switch failed: ${result.statusDesc || `status_code ${result.statusCode}`}`);
+  if (result.statusCode !== 0) {
+    throw new Error(`Doubao model switch failed: status_code ${result.statusCode}`);
   }
   return result;
 }

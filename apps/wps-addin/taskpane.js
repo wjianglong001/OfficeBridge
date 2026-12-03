@@ -25,7 +25,17 @@
     conversationLost = false,
     connectionRetry = null,
     connectionCancel = null;
-  var selectedAgent = 'codex';
+  var selectedAgent =
+    document.body.getAttribute('data-edition') === 'doubao'
+      ? 'doubao'
+      : 'codex';
+  var currentModelName = '自动';
+  var currentModelLabel = '自动';
+  var currentEffortLabel = '模型默认';
+  var currentOperationType = 'auto';
+  var currentModelId;
+  var currentReasoningEffort;
+  var availableModels = [];
   var lastRangeContext = null,
     questionRecord = null;
   var queuedContinuation = null;
@@ -231,6 +241,28 @@
     el('check-agent').disabled = busy || checking;
     el('new-chat').disabled = busy || !token;
     el('agent-selector').disabled = busy || !token;
+    el('doubao-model-controls').hidden = selectedAgent !== 'doubao';
+    el('composer-options').hidden = selectedAgent !== 'doubao';
+    el('operation-type').disabled = busy || !token;
+    el('model-caption').textContent = currentModelLabel;
+    el('effort-caption').textContent = currentEffortLabel;
+    document.querySelectorAll('[data-operation]').forEach(function (button) {
+      button.disabled = busy || !token || !ready;
+      button.setAttribute(
+        'aria-pressed',
+        String(button.dataset.operation === currentOperationType),
+      );
+    });
+    document
+      .querySelectorAll('#model-choices button, #effort-choices button')
+      .forEach(function (button) {
+        button.disabled = busy || !token || !ready;
+      });
+    el('refresh-models').disabled = busy || checking || !token;
+    el('model-selector').disabled =
+      busy || checking || !el('model-selector').value;
+    el('reasoning-selector').disabled =
+      busy || el('reasoning-selector').options.length <= 1;
     el('undo-changes').disabled = busy || !host.canUndo();
     el('recovery-record').disabled = busy || !host.recovery();
     if (pending)
@@ -330,7 +362,12 @@
       controls();
     }
   }
-  async function openConversation(agentId) {
+  async function openConversation(
+    agentId,
+    modelId,
+    reasoningEffort,
+    operationType,
+  ) {
     agentId = agentId || selectedAgent;
     var response = await fetch('/api/v1/conversations', {
       method: 'POST',
@@ -341,6 +378,12 @@
       body: JSON.stringify({
         id: conversationId || undefined,
         agentId: agentId,
+        modelId: agentId === 'doubao' ? modelId : undefined,
+        reasoningEffort: agentId === 'doubao' ? reasoningEffort : undefined,
+        operationType:
+          agentId === 'doubao'
+            ? operationType || el('operation-type').value
+            : undefined,
       }),
     });
     var result = await response.json();
@@ -348,8 +391,31 @@
       throw new Error(result.message || '无法创建 Agent 会话。');
     conversationId = result.id;
     selectedAgent = result.agentId || agentId;
+    currentOperationType = result.operationType || 'auto';
+    el('operation-type').value = currentOperationType;
     conversationLost = false;
     el('agent-selector').value = selectedAgent;
+    el('model-selector').textContent = '';
+    var placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = result.modelName || '自动';
+    el('model-selector').appendChild(placeholder);
+    availableModels = [];
+    setModelSettings(result, modelId, reasoningEffort);
+    renderReasoningOptions();
+    if (selectedAgent === 'doubao') setTimeout(refreshModels, 0);
+  }
+  function setModelSettings(result, modelId, reasoningEffort) {
+    currentModelId = modelId;
+    currentReasoningEffort = reasoningEffort;
+    currentModelLabel = result.modelName || '自动';
+    currentEffortLabel = result.reasoningEffortName || '模型默认';
+    currentModelName =
+      (result.modelName || '自动') +
+      (result.reasoningEffortName
+        ? ' · 推理强度' + result.reasoningEffortName
+        : '');
+    el('model-status').textContent = '当前对话使用 ' + currentModelName + '。';
   }
   function expirePending(reason) {
     if (!pending) return;
@@ -650,6 +716,7 @@
         if (edit.format.bold !== undefined)
           formats.push(edit.format.bold ? '加粗' : '取消加粗');
         if (edit.format.fillColor !== undefined) formats.push('设置填充颜色');
+        if (edit.format.appearance) formats.push('设置对齐、换行、字体及边框');
       }
       addDetail(
         list,
@@ -730,6 +797,32 @@
         if (record.stopped) throw new Error('已停止，未应用修改。');
         result = await OfficeBridgeExecutor.apply(record.plan, {
           signal: applyController.signal,
+          onTiming: function (timings) {
+            var details = document.createElement('details');
+            details.className = 'change-details';
+            var title = document.createElement('summary');
+            title.textContent = timings.appendOnly
+              ? '应用阶段耗时（末尾追加优化）'
+              : '应用阶段耗时';
+            details.appendChild(title);
+            var labels = {
+              prepareMs: '方案校验',
+              precheckMs: '提交前读取核对',
+              sourceCheckMs: '最终源数据核对',
+              baselineCheckMs: '整行列恢复基线核对',
+              nativeWriteAndVerifyMs: '原生写入及移位回读',
+              recoveryCaptureMs: '应用后恢复记录采集',
+              totalMs: '应用总耗时',
+            };
+            Object.keys(labels).forEach(function (key) {
+              if (!Number.isFinite(timings[key]) || timings[key] < 0) return;
+              var line = document.createElement('div');
+              line.className = 'change-item';
+              line.textContent = labels[key] + '：' + timings[key] + ' ms';
+              details.appendChild(line);
+            });
+            message.node.appendChild(details);
+          },
           onProgress: function (done, total) {
             state(
               message,
@@ -861,7 +954,11 @@
       (!automatic && !prompt.value.trim())
     )
       return;
-    var text = automatic ? '继续已应用方案后的剩余步骤。' : prompt.value.trim(),
+    var text = automatic
+        ? '继续已应用方案后的剩余步骤。'
+        : currentOperationType === 'data-entry'
+          ? prompt.value
+          : prompt.value.trim(),
       requestedScope = 'context',
       snapshot;
     if (questionRecord) {
@@ -1035,7 +1132,16 @@
         var phaseLabel = {
           native_round: '豆包往返（含回读）',
           native_readback: '其中完整回复回读',
+          native_prepare: '发送前 MCP 环境准备',
+          native_completion: '豆包请求到流结束（含工具）',
+          native_confirmation: '流结束后完成确认（含等待和回读）',
+          mcp_first_tool: '本轮开始到首个 MCP 工具',
+          mcp_tools: 'MCP 工具处理累计',
+          mcp_after_tools: '末个 MCP 工具返回到方案就绪',
           table_tool: '表格工具往返合计',
+          local_order: '订单示例与候选准备',
+          local_data_entry: '本地录入方案准备',
+          table_context: '表头与表内样例准备',
         }[item.phase];
         if (
           phaseLabel &&
@@ -1354,10 +1460,17 @@
     el('options-menu').open = false;
     check();
   });
-  async function startNewConversation(agentId, restartToken) {
+  async function startNewConversation(
+    agentId,
+    restartToken,
+    modelId,
+    reasoningEffort,
+    operationType,
+  ) {
     if (controller || applying || opening || checking) return;
     agentId = agentId || selectedAgent;
     var switching = agentId !== selectedAgent;
+    operationType = operationType || el('operation-type').value;
     var text = restartToken
       ? '正在重启并连接豆包…'
       : switching
@@ -1368,9 +1481,11 @@
     connectionNotice('working', text, '可先输入，准备完成后发送。');
     controls();
     el('options-menu').open = false;
+    el('composer-options').open = false;
+    el('model-menu').open = false;
     try {
       if (agentId === 'doubao') await prepareDoubaoConnection(restartToken);
-      await openConversation(agentId);
+      await openConversation(agentId, modelId, reasoningEffort, operationType);
       expirePending('已开启新对话，原方案未应用。');
       operationFeedback = '';
       lastApplied = null;
@@ -1399,11 +1514,18 @@
       }
       if (
         showDoubaoConfirmation(error, function (confirmation) {
-          startNewConversation(agentId, confirmation);
+          startNewConversation(
+            agentId,
+            confirmation,
+            modelId,
+            reasoningEffort,
+            operationType,
+          );
         })
       )
         return;
       el('agent-selector').value = selectedAgent;
+      el('operation-type').value = currentOperationType;
       setAgentStatus(
         ready ? 'ready' : 'error',
         agentName() + (ready ? ' 已连接' : ' 会话不可用'),
@@ -1417,7 +1539,13 @@
             : ''),
         switching ? '重试切换' : '重试',
         function () {
-          startNewConversation(agentId);
+          startNewConversation(
+            agentId,
+            undefined,
+            modelId,
+            reasoningEffort,
+            operationType,
+          );
         },
       );
     } finally {
@@ -1432,6 +1560,215 @@
   el('agent-selector').addEventListener('change', function () {
     startNewConversation(el('agent-selector').value);
   });
+  async function updateConversationSettings(settings) {
+    if (
+      controller ||
+      applying ||
+      opening ||
+      checking ||
+      queuedContinuation ||
+      !ready ||
+      !conversationId ||
+      selectedAgent !== 'doubao'
+    )
+      return;
+    el('composer-options').open = false;
+    el('model-menu').open = false;
+    opening = true;
+    connectionNotice('working', '正在切换豆包设置…', '设置将用于下一条消息。');
+    controls();
+    try {
+      var response = await fetch('/api/v1/conversations/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OfficeBridge-Token': token,
+        },
+        body: JSON.stringify(Object.assign({ id: conversationId }, settings)),
+      });
+      var result = await response.json();
+      if (!response.ok || result.id !== conversationId)
+        throw new Error(result.message || '无法确认当前对话的设置。');
+      currentOperationType = result.operationType;
+      el('operation-type').value = currentOperationType;
+      if (settings.modelId) {
+        setModelSettings(result, settings.modelId, settings.reasoningEffort);
+        el('model-selector').value = currentModelId;
+        renderReasoningOptions();
+        if (currentReasoningEffort)
+          el('reasoning-selector').value = currentReasoningEffort;
+        renderModelMenu();
+      }
+      connected();
+    } catch (error) {
+      connectionNotice(
+        'error',
+        '豆包设置切换失败',
+        error.message,
+        '重试',
+        function () {
+          updateConversationSettings(settings);
+        },
+      );
+    } finally {
+      opening = false;
+      controls();
+    }
+  }
+  function modelIsCurrent(model) {
+    return currentModelId
+      ? model.id === currentModelId
+      : model.name === currentModelLabel;
+  }
+  async function refreshModels() {
+    if (
+      controller ||
+      applying ||
+      opening ||
+      checking ||
+      selectedAgent !== 'doubao'
+    )
+      return;
+    opening = true;
+    controls();
+    var status = el('model-status');
+    status.textContent = '正在读取豆包可用模型…';
+    el('model-menu-status').textContent = '正在读取模型…';
+    el('refresh-models').hidden = true;
+    var selector = el('model-selector');
+    selector.textContent = '';
+    availableModels = [];
+    renderReasoningOptions();
+    try {
+      var response = await fetch('/api/v1/agents/doubao/models', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OfficeBridge-Token': token,
+        },
+        body: '{}',
+      });
+      var result = await response.json();
+      if (
+        !response.ok ||
+        !Array.isArray(result.models) ||
+        !result.models.length
+      )
+        throw new Error(result.message || '豆包未返回可用模型。');
+      availableModels = result.models;
+      availableModels.forEach(function (model) {
+        var option = document.createElement('option');
+        option.value = model.id;
+        option.textContent = model.name;
+        selector.appendChild(option);
+      });
+      var currentModel = availableModels.find(modelIsCurrent);
+      if (currentModel) selector.value = currentModel.id;
+      renderReasoningOptions();
+      var currentEffort =
+        currentModel &&
+        (currentModel.reasoningOptions || []).filter(function (option) {
+          return option.name === currentEffortLabel;
+        })[0];
+      if (currentEffort) el('reasoning-selector').value = currentEffort.id;
+      status.textContent = '当前对话使用 ' + currentModelName + '。';
+      el('model-menu-status').textContent = '';
+      renderModelMenu();
+    } catch (error) {
+      status.textContent =
+        '当前对话使用 ' + currentModelName + '。' + error.message;
+      el('model-menu-status').textContent = error.message;
+      el('refresh-models').hidden = false;
+    } finally {
+      opening = false;
+      controls();
+    }
+  }
+  el('refresh-models').addEventListener('click', refreshModels);
+  function renderModelMenu() {
+    var modelList = el('model-choices');
+    var effortList = el('effort-choices');
+    modelList.textContent = '';
+    effortList.textContent = '';
+    function choice(list, name, selected, action) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'choice-item';
+      button.textContent = name;
+      button.title = '用于当前对话的下一条消息';
+      button.setAttribute('aria-pressed', String(selected));
+      button.addEventListener('click', action);
+      list.appendChild(button);
+    }
+    availableModels.forEach(function (model) {
+      choice(modelList, model.name, modelIsCurrent(model), function () {
+        if (modelIsCurrent(model)) {
+          el('model-menu').open = false;
+          return;
+        }
+        var effort = (model.reasoningOptions || []).filter(function (item) {
+          return item.name === currentEffortLabel;
+        })[0];
+        updateConversationSettings({
+          modelId: model.id,
+          reasoningEffort: effort ? effort.id : undefined,
+        });
+      });
+    });
+    var model = availableModels.find(modelIsCurrent);
+    ((model && model.reasoningOptions) || []).forEach(function (effort) {
+      choice(
+        effortList,
+        effort.name,
+        effort.name === currentEffortLabel,
+        function () {
+          if (effort.name === currentEffortLabel) {
+            el('model-menu').open = false;
+            return;
+          }
+          updateConversationSettings({
+            modelId: model.id,
+            reasoningEffort: effort.id,
+          });
+        },
+      );
+    });
+  }
+  document.querySelectorAll('[data-operation]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      if (button.dataset.operation === currentOperationType) {
+        el('composer-options').open = false;
+        return;
+      }
+      updateConversationSettings({ operationType: button.dataset.operation });
+    });
+  });
+  function renderReasoningOptions() {
+    var model = availableModels.filter(function (item) {
+      return item.id === el('model-selector').value;
+    })[0];
+    var options = (model && model.reasoningOptions) || [];
+    var defaultOption = options.filter(function (item) {
+      return item.id === model.reasoningEffort;
+    })[0];
+    var selector = el('reasoning-selector');
+    selector.textContent = '';
+    var fallback = document.createElement('option');
+    fallback.value = '';
+    fallback.textContent = model
+      ? '模型默认' + (defaultOption ? '（' + defaultOption.name + '）' : '')
+      : currentEffortLabel;
+    selector.appendChild(fallback);
+    options.forEach(function (item) {
+      var option = document.createElement('option');
+      option.value = item.id;
+      option.textContent = item.name;
+      selector.appendChild(option);
+    });
+    renderModelMenu();
+    controls();
+  }
+
   el('retry-connection').addEventListener('click', function () {
     if (connectionRetry) connectionRetry();
   });

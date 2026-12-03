@@ -32,7 +32,9 @@ const temporary = await mkdtemp(
 );
 const xll = join(temporary, 'OfficeBridgeWPS.xll');
 const runtime = join(temporary, 'OfficeBridgeService.exe');
-const protectedPorts = new Set([4318, 43191, 43192, 58890, 58891]);
+const protectedPorts = new Set([
+  4318, 47631, 47632, 43191, 43192, 58890, 58891,
+]);
 const protectedPids = new Set([0, 4, 30900, process.pid]);
 const ownedServices = new Map();
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));

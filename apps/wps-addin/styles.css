@@ -431,12 +431,20 @@ svg path {
 }
 .composer {
   background: white;
-  border: 1px solid #bcc9bf;
-  border-radius: 14px;
-  padding: 10px 10px 8px 12px;
+  border: 1px solid #e8e8e8;
+  border-radius: 22px;
+  padding: 12px 9px 8px 14px;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 3%);
 }
 .composer:focus-within {
-  border-color: #6d917b;
+  border-color: #d8d8d8;
+}
+.composer .icon-button:hover {
+  background: #f4f4f4;
+}
+.composer button:focus-visible,
+.composer summary:focus-visible {
+  outline-color: #777;
 }
 textarea {
   display: block;
@@ -452,7 +460,7 @@ textarea {
   caret-color: var(--accent);
 }
 textarea::placeholder {
-  color: var(--muted);
+  color: #b3b3b3;
 }
 .composer-bar {
   display: flex;
@@ -462,11 +470,13 @@ textarea::placeholder {
   min-width: 0;
 }
 .selection-context {
+  margin-top: 0;
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
-  max-width: calc(100% - 48px);
+  max-width: 100%;
   color: var(--muted);
   font-size: 12px;
   cursor: default;
@@ -488,23 +498,33 @@ textarea::placeholder {
   color: var(--error);
 }
 .send-controls {
+  flex: 0 1 auto;
+  min-width: 0;
+  justify-content: flex-end;
+  gap: 6px;
+  align-items: center;
   display: flex;
   margin-left: auto;
 }
 .send-button {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   color: white;
-  background: var(--accent);
+  background: #111;
 }
 .send-button:hover:not(:disabled) {
-  background: #104a37;
+  background: #333;
+}
+.send-button:disabled {
+  background: #aaa;
+  opacity: 1;
 }
 .send-button rect {
   fill: currentColor;
@@ -544,13 +564,13 @@ textarea::placeholder {
 .menu-panel > button:hover:not(:disabled) {
   background: #eef3ec;
 }
-.options-menu .menu-panel > label {
+.menu-panel > label {
   display: block;
   padding: 6px 9px 3px;
   color: var(--muted);
   font-size: 12px;
 }
-.options-menu .menu-panel > select {
+.menu-panel > select {
   width: calc(100% - 18px);
   margin: 0 9px 7px;
   padding: 6px;
@@ -559,6 +579,127 @@ textarea::placeholder {
   background: white;
   font: inherit;
   font-size: 12px;
+}
+#doubao-model-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  gap: 4px;
+}
+.composer-options {
+  order: -1;
+  flex: 0 0 28px;
+}
+.composer-options > summary {
+  width: 28px;
+  height: 28px;
+  font-size: 23px;
+  font-weight: 400;
+  color: #333;
+}
+.composer-options .menu-panel {
+  top: auto;
+  bottom: calc(100% + 8px);
+  left: 0;
+  right: auto;
+  max-width: calc(100vw - 44px);
+}
+.composer-options .menu-panel {
+  width: 188px;
+}
+.model-menu .menu-panel {
+  top: auto;
+  bottom: calc(100% + 10px);
+  right: 0;
+  width: 250px;
+  max-width: calc(100vw - 44px);
+  max-height: min(65vh, 460px);
+}
+.composer-options .menu-panel,
+.model-menu .menu-panel {
+  border-color: #e5e5e5;
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 9%);
+}
+.model-trigger {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 7px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: #333;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.model-trigger:hover {
+  background: #f4f4f4;
+}
+#model-caption {
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#effort-caption {
+  color: #8a8a8a;
+}
+.model-trigger svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: #929292;
+  stroke-width: 1.2;
+}
+.menu-heading {
+  padding: 6px 10px 4px;
+  color: #888;
+  font-size: 11px;
+}
+.effort-heading {
+  margin-top: 5px;
+  border-top: 1px solid #eee;
+  padding-top: 10px;
+}
+.choice-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #333;
+  font-size: 12px;
+  text-align: left;
+}
+.choice-item:hover:not(:disabled) {
+  background: #f3f3f3;
+}
+.choice-item[aria-pressed='true']::after {
+  content: '✓';
+  color: #444;
+}
+#model-menu-status {
+  margin: 5px 10px;
+  font-size: 12px;
+  color: #777;
+}
+#model-menu-status:empty {
+  display: none;
+}
+@media (max-width: 360px) {
+  #model-caption {
+    max-width: 112px;
+  }
+  .composer-bar {
+    gap: 4px;
+  }
 }
 .connection-details {
   border-top: 1px solid var(--line);
@@ -613,4 +754,11 @@ textarea::placeholder {
   .connection-spinner {
     animation: none;
   }
+}
+
+#model-status {
+  margin: 0 9px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }

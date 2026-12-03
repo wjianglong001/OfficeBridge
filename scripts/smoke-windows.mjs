@@ -7,6 +7,22 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+if (
+  !process.argv.includes('--legacy') &&
+  !process.argv.includes('--fast') &&
+  !process.argv.includes('--mcp')
+) {
+  await import('./smoke-desktop.mjs');
+  process.exit(0);
+}
+
+const nativeMcp = process.argv.includes('--mcp');
+const fastPlanning = process.argv.includes('--fast');
+const executableName = nativeMcp
+  ? 'OfficeBridge-mcp.exe'
+  : fastPlanning
+    ? 'OfficeBridge-fast.exe'
+    : 'OfficeBridge.exe';
 const source = fileURLToPath(
   new URL(
     process.argv.includes('--versioned')
@@ -14,8 +30,9 @@ const source = fileURLToPath(
           JSON.parse(
             await readFile(new URL('../package.json', import.meta.url), 'utf8'),
           ).version +
-          '/OfficeBridge.exe'
-      : '../release/OfficeBridge.exe',
+          '/' +
+          executableName
+      : '../release/' + executableName,
     import.meta.url,
   ),
 );
@@ -34,6 +51,11 @@ const env = {
   OFFICEBRIDGE_WORKBUDDY_PATH: join(temporary, 'workbuddy-not-installed.exe'),
   OFFICEBRIDGE_DOUBAO_ENDPOINT: 'http://127.0.0.1:1',
   OFFICEBRIDGE_PORT: 'invalid-env-port',
+  OFFICEBRIDGE_DOUBAO_TRANSPORT: nativeMcp
+    ? 'mcp'
+    : fastPlanning
+      ? 'fast'
+      : 'cloud',
 };
 let running;
 let occupied;

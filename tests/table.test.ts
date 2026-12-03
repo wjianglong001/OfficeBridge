@@ -5,6 +5,7 @@ import { createBridgeServer } from '../apps/bridge/src/server.js';
 import {
   isWorkbookSnapshot,
   isEditPlan,
+  isCellAppearance,
   validFormula,
   type EditPlan,
   type WorkbookSnapshot,
@@ -13,6 +14,189 @@ import {
 import { TableToolSession } from '../packages/agents/src/table-tools.js';
 import { fakeAdapter } from './fixtures.js';
 import { loadWpsHost } from './wps-fixture.js';
+
+test('shared WPS borders survive batch write, rollback and undo without erasing neighboring lines', async () => {
+  for (const scenario of [
+    'success',
+    'value-failure',
+    'border-failure',
+    'adjacent-edit',
+  ]) {
+    const m = await loadWpsHost({
+      Data: [
+        ['a', 'b', 'c', 'd'],
+        ['e', 'f', 'g', 'h'],
+        ['i', 'j', 'k', 'l'],
+        ['m', 'n', 'o', 'p'],
+      ],
+    });
+    const edges = new Map<string, any>();
+    const key = (r: number, c: number, e: number) => `${r}:${c}:${e}`;
+    for (let r = 1; r <= 5; r++)
+      for (let c = 1; c <= 5; c++) {
+        for (const index of [5, 6, 7, 8, 9, 10]) {
+          const border: any = {
+            raw: -4142,
+            _weight: 2,
+            _color: 0,
+            failOnce: false,
+          };
+          Object.defineProperties(border, {
+            LineStyle: {
+              get() {
+                return border.raw;
+              },
+              set(value) {
+                if (border.failOnce && value === 1) {
+                  border.failOnce = false;
+                  throw Error('synthetic border write failure');
+                }
+                border.raw = value;
+                const offset = (
+                  {
+                    7: [0, -1, 10],
+                    10: [0, 1, 7],
+                    8: [-1, 0, 9],
+                    9: [1, 0, 8],
+                  } as Record<number, number[]>
+                )[index];
+                if (value === -4142 && offset) {
+                  const neighbor = edges.get(
+                    key(r + offset[0]!, c + offset[1]!, offset[2]!),
+                  );
+                  if (neighbor) neighbor.raw = -4142;
+                }
+              },
+            },
+            Weight: {
+              get() {
+                return border._weight;
+              },
+              set(value) {
+                border._weight = value;
+                border.raw = 1;
+              },
+            },
+            Color: {
+              get() {
+                return border._color;
+              },
+              set(value) {
+                border._color = value;
+                border.raw = 1;
+              },
+            },
+          });
+          edges.set(key(r, c, index), border);
+        }
+        m.sheets[0].Cells.Item(r, c).Borders = {
+          Item: (index: number) => edges.get(key(r, c, index)),
+        };
+      }
+    edges.get(key(2, 1, 10)).raw = 1;
+    edges.get(key(1, 2, 9)).raw = 1;
+    m.select(2, 2, 2, 2);
+    const snapshot = m.clone<WorkbookSnapshot>(m.host.capture('selection'));
+    const task = new TableToolSession(snapshot);
+    task.run('officebridge_propose_edits', {
+      edits: [0, 1, 2, 3].map((i) => ({
+        rangeId: 'r1',
+        row: Math.floor(i / 2),
+        column: i % 2,
+        value: 'new',
+        format: {
+          appearance: {
+            cell: {},
+            font: {},
+            borders: [5, 6, 7, 8, 9, 10].map((index) => ({
+              index,
+              lineStyle: i === 0 && [9, 10].includes(index) ? 1 : -4142,
+              weight: 2,
+              color: 0,
+            })),
+          },
+        },
+      })),
+    });
+    if (scenario === 'value-failure')
+      m.sheets[0].Cells.Item(3, 3).failNextWrite = true;
+    if (scenario === 'border-failure') edges.get(key(2, 2, 10)).failOnce = true;
+    if (scenario.includes('failure'))
+      assert.throws(() => m.host.apply(task.proposal()));
+    else {
+      m.host.apply(task.proposal());
+      assert.equal(edges.get(key(2, 2, 10)).raw, 1);
+      assert.equal(edges.get(key(2, 3, 7)).raw, -4142);
+      assert.equal(edges.get(key(2, 2, 9)).raw, 1);
+      assert.equal(edges.get(key(3, 2, 8)).raw, -4142);
+      if (scenario === 'adjacent-edit') {
+        edges.get(key(2, 1, 10)).Color = 255;
+        assert.throws(() => m.host.undo(), /相邻边框已变化/);
+        assert.equal(edges.get(key(2, 1, 10)).Color, 255);
+        continue;
+      }
+      m.host.undo();
+    }
+    assert.equal(edges.get(key(2, 1, 10)).raw, 1);
+    assert.equal(edges.get(key(1, 2, 9)).raw, 1);
+    assert.equal(edges.get(key(2, 2, 10)).raw, -4142);
+    assert.equal(m.sheets[0].Cells.Item(2, 2).Value2, 'f');
+    assert.equal(m.sheets[0].Cells.Item(3, 3).Value2, 'k');
+  }
+});
+
+test('appearance validation accepts template styles and rejects protection, unknown properties and invalid borders', () => {
+  const valid = {
+    cell: {
+      HorizontalAlignment: -4108,
+      VerticalAlignment: -4160,
+      WrapText: true,
+    },
+    font: { Name: 'Microsoft JhengHei', Size: 12, Color: 255 },
+    borders: [{ index: 7, lineStyle: 1, weight: 2, color: 0 }],
+  };
+  assert.equal(isCellAppearance(valid), true);
+  for (const invalid of [
+    { ...valid, cell: { Locked: false } },
+    { ...valid, cell: { HorizontalAlignment: 'center' } },
+    { ...valid, font: { Size: -1 } },
+    { ...valid, borders: [...valid.borders, ...valid.borders] },
+    { ...valid, borders: [{ index: 0, lineStyle: 1, weight: 2, color: 0 }] },
+    { ...valid, font: { Run: 'macro' } },
+  ])
+    assert.equal(isCellAppearance(invalid), false);
+});
+
+test('legacy cell proposals can apply and restore partial appearance through the normal tool entry', async () => {
+  const m = await loadWpsHost({ Data: [['original']] });
+  const cell = m.sheets[0].Cells.Item(1, 1);
+  cell.HorizontalAlignment = -4131;
+  cell.VerticalAlignment = -4160;
+  cell.WrapText = false;
+  const snapshot = m.clone<WorkbookSnapshot>(m.host.capture('selection'));
+  const task = new TableToolSession(snapshot);
+  task.run('officebridge_propose_edits', {
+    edits: [
+      {
+        rangeId: 'r1',
+        row: 0,
+        column: 0,
+        format: {
+          appearance: {
+            cell: { HorizontalAlignment: -4108 },
+            font: {},
+            borders: [],
+          },
+        },
+      },
+    ],
+  });
+  m.host.apply(task.proposal());
+  assert.equal(cell.HorizontalAlignment, -4108);
+  assert.equal(cell.VerticalAlignment, -4160);
+  m.host.undo();
+  assert.equal(cell.HorizontalAlignment, -4131);
+});
 
 function plan(
   snapshot: WorkbookSnapshot,

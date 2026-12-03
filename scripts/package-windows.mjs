@@ -1,5 +1,6 @@
 import { build } from 'esbuild';
 import { inject } from 'postject';
+import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -11,7 +12,7 @@ import {
   unlink,
 } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 if (process.platform !== 'win32' || process.arch !== 'x64') {
   throw new Error(
@@ -39,18 +40,49 @@ await unlink(join(release, '启用豆包连接.cmd')).catch((error) => {
 });
 const bundle = join(staging, 'bridge.cjs');
 const blob = join(staging, 'bridge.blob');
-const executable = join(release, 'OfficeBridge.exe');
+const nativeMcp = process.argv.includes('--mcp');
+const fastPlanning = process.argv.includes('--fast');
+const desktop =
+  !nativeMcp && !fastPlanning && !process.argv.includes('--legacy');
+const doubaoEdition = process.argv.includes('--doubao');
+if (desktop && (nativeMcp || fastPlanning))
+  throw new Error('Desktop editions cannot use legacy entry flags.');
+if (nativeMcp && fastPlanning)
+  throw new Error('Choose either --mcp or --fast.');
+const executable = join(
+  release,
+  desktop && doubaoEdition
+    ? 'OfficeBridge-Doubao.exe'
+    : nativeMcp
+      ? 'OfficeBridge-mcp.exe'
+      : fastPlanning
+        ? 'OfficeBridge-fast.exe'
+        : 'OfficeBridge.exe',
+);
 
 await build({
   absWorkingDir: root,
-  entryPoints: ['apps/bridge/src/index.ts'],
+  entryPoints: [
+    desktop
+      ? doubaoEdition
+        ? 'apps/bridge/src/index-desktop-doubao.ts'
+        : 'apps/bridge/src/index-desktop.ts'
+      : nativeMcp
+        ? 'apps/bridge/src/index-mcp.ts'
+        : fastPlanning
+          ? 'apps/bridge/src/index-fast.ts'
+          : 'apps/bridge/src/index.ts',
+  ],
   outfile: bundle,
   bundle: true,
   platform: 'node',
   target: 'node24',
   format: 'cjs',
   // This URL is only used by the non-SEA file reader; SEA uses embedded assets.
-  define: { 'import.meta.url': '__officebridgeImportMetaUrl' },
+  define: {
+    'import.meta.url': '__officebridgeImportMetaUrl',
+    OFFICEBRIDGE_BUILD_VERSION: JSON.stringify(version),
+  },
   banner: {
     js: "const __officebridgeImportMetaUrl = require('node:url').pathToFileURL(__filename).href;",
   },
@@ -91,6 +123,14 @@ await writeFile(
       useCodeCache: false,
       execArgvExtension: 'none',
       assets: {
+        ...(desktop
+          ? {
+              'desktop/manager.ps1': join(
+                root,
+                'apps/bridge/desktop/manager.ps1',
+              ),
+            }
+          : {}),
         ...Object.fromEntries(
           resourceNames.map((name) => [
             `wps/${name}`,
@@ -179,16 +219,50 @@ execFileSync(process.execPath, ['--experimental-sea-config', config], {
   cwd: root,
   stdio: 'inherit',
 });
-await copyFile(process.execPath, executable);
+if (desktop) {
+  const template = NtExecutable.from(await readFile(process.execPath), {
+    ignoreCert: true,
+  });
+  const resources = NtExecutableResource.from(template);
+  const icon = Data.IconFile.from(
+    await readFile(join(root, 'apps', 'bridge', 'desktop', 'officebridge.ico')),
+  );
+  const groups = Resource.IconGroupEntry.fromEntries(resources.entries);
+  const images = icon.icons.map((item) => item.data);
+  for (const { id, lang } of groups.length ? groups : [{ id: 1, lang: 0 }])
+    Resource.IconGroupEntry.replaceIconsForResource(
+      resources.entries,
+      id,
+      lang,
+      images,
+    );
+  // Edit the stock Windows resources before postject inserts the SEA blob.
+  // Shrink both the raw and virtual resource ranges when the artwork is smaller.
+  resources.outputResource(template, false, true);
+  await writeFile(executable, Buffer.from(template.generate()));
+} else {
+  await copyFile(process.execPath, executable);
+}
 await inject(executable, 'NODE_SEA_BLOB', await readFile(blob), {
   sentinelFuse: 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2',
 });
+if (desktop) {
+  const bytes = await readFile(executable);
+  const pe = bytes.readUInt32LE(0x3c);
+  if (
+    bytes.toString('ascii', pe, pe + 4) !== 'PE\0\0' ||
+    bytes.readUInt16LE(pe + 24) !== 0x20b
+  )
+    throw new Error('Expected PE32+ SEA executable.');
+  bytes.writeUInt16LE(2, pe + 24 + 68);
+  await writeFile(executable, bytes);
+}
 const digest = createHash('sha256')
   .update(await readFile(executable))
   .digest('hex');
 await writeFile(
-  join(release, 'SHA256SUMS.txt'),
-  `${digest}  OfficeBridge.exe\n`,
+  join(release, desktop ? basename(executable) + '.sha256' : 'SHA256SUMS.txt'),
+  `${digest}  ${basename(executable)}\n`,
 );
 await writeFile(
   join(release, '使用说明.txt'),
@@ -196,14 +270,14 @@ await writeFile(
     [
       'OfficeBridge · 办公桥（Windows x64 便携版）',
       '',
-      '1. 双击 OfficeBridge.exe，无需安装 Node.js 或 npm。',
+      `1. 双击 ${basename(executable)}，无需安装 Node.js 或 npm。${nativeMcp ? '本程序默认启用豆包原生 MCP，无需额外参数。' : ''}`,
       '2. 浏览器自动打开 WPS 安装页，在 OfficeBridge 行点击安装，确认 WPS 信任提示。',
       '3. 保存文件后重开 WPS 表格，从 OfficeBridge 选项卡打开办公桥。',
       '4. 保持 OfficeBridge 窗口运行；关闭窗口或按 Ctrl+C 停止服务。',
       '5. 侧栏右上角可选择 Codex / WorkBuddy / 豆包；请先在所选 Agent 中登录。切换 Agent 会开启新对话。',
       '',
       '已安装过加载项时，启动程序后即可直接在 WPS 中使用。',
-      '默认地址：http://127.0.0.1:4318/wps/install.html',
+      '默认地址：http://127.0.0.1:47632/wps/install.html',
       '分析功能另需已安装、已登录的 Agent；本程序不会安装 Agent 或代为登录。',
       '在侧栏选择豆包即可连接；未运行时自动启动，需要重启时在侧栏点击“重启并连接”。取消后保持豆包运行，不影响原 Agent 对话。',
       '豆包只开启本次进程的本机接口，默认 127.0.0.1:9225；不改登录信息、快捷方式或全局配置，连接检查不发送模型请求。',
@@ -225,3 +299,26 @@ await writeFile(
 console.info(
   `Windows executable: ${executable} (${((await stat(executable)).size / 1024 / 1024).toFixed(1)} MB)`,
 );
+
+if (desktop)
+  await writeFile(
+    join(release, basename(executable) + '-使用说明.txt'),
+    '\ufeff' +
+      [
+        doubaoEdition ? '办公桥 · 豆包独立版' : '办公桥 · Codex / WorkBuddy 版',
+        '双击 exe，在管理窗口点击安装并启动；无需 Node.js、脚本或手动安装 XLL。',
+        '安装时请留意 WPS 信任确认。安装完成后重新打开 WPS。',
+        '安装后双击同一 exe 可启动、停止、升级或卸载。关闭管理窗口后后台继续运行。',
+        '可勾选登录 Windows 时自动启动后台。卸载会停止本产品后台并撤销加载项与启动项。',
+        '卸载不删除用户表格，不关闭其他 AI 客户端。运行中的程序文件会在管理窗口退出后清理。',
+        '独立端口：' + (doubaoEdition ? 47631 : 47632) + '，仅本机访问。',
+        '旧便携版与 XLL 不是本安装管理的产品，请先退出旧办公桥，并在旧安装入口移除其加载项。',
+        '测试构建，未配置 Windows 代码签名。请一并保留第三方许可和校验文件。',
+      ].join('\r\n'),
+  );
+
+if (desktop)
+  await writeFile(
+    join(release, '使用说明.txt'),
+    '\ufeff桌面版只需双击对应 exe。豆包版为 OfficeBridge-Doubao.exe；Codex / WorkBuddy 版为 OfficeBridge.exe。详细步骤见各程序同名的使用说明。旧 XLL 及便携后台需单独退出和移除。\r\n',
+  );

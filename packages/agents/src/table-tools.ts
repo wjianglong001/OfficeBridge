@@ -134,6 +134,11 @@ export const tableTools = [
         maxItems: 3,
         items: { type: 'string', enum: ['values', 'formulas', 'styles'] },
       },
+      includeAppearance: {
+        type: 'boolean',
+        description:
+          'With styles, include alignment, wrapping, font and borders for template copying. Read only the needed template rows.',
+      },
     },
     ['rangeId'],
   ),
@@ -191,6 +196,70 @@ export const tableTools = [
                 numberFormat: { type: 'string' },
                 bold: { type: 'boolean' },
                 fillColor: { type: 'integer', minimum: 0, maximum: 16777215 },
+                fillPattern: { type: 'integer', minimum: -5000, maximum: 100 },
+                appearance: {
+                  type: 'object',
+                  description:
+                    'Copy the appearance returned by a styles read. Contains cell alignment/wrapping, font and borders. Excludes protection settings.',
+                  required: ['cell', 'font', 'borders'],
+                  properties: {
+                    cell: {
+                      type: 'object',
+                      properties: {
+                        HorizontalAlignment: {
+                          type: 'integer',
+                          enum: [-4131, -4108, -4152, -4130, -4117, 1, 5, 7],
+                        },
+                        VerticalAlignment: {
+                          type: 'integer',
+                          enum: [-4160, -4108, -4107, -4130, -4117],
+                        },
+                        WrapText: { type: 'boolean' },
+                        Orientation: { type: 'integer' },
+                        IndentLevel: {
+                          type: 'integer',
+                          minimum: 0,
+                          maximum: 250,
+                        },
+                        ShrinkToFit: { type: 'boolean' },
+                      },
+                      additionalProperties: false,
+                    },
+                    font: {
+                      type: 'object',
+                      properties: {
+                        Name: { type: 'string' },
+                        Size: { type: 'number', minimum: 1, maximum: 409 },
+                        Color: { type: 'integer' },
+                        Italic: { type: 'boolean' },
+                        Underline: {
+                          type: 'integer',
+                          enum: [-4142, -4119, 2, 4, 5],
+                        },
+                        Strikethrough: { type: 'boolean' },
+                        Superscript: { type: 'boolean' },
+                        Subscript: { type: 'boolean' },
+                      },
+                      additionalProperties: false,
+                    },
+                    borders: {
+                      type: 'array',
+                      maxItems: 6,
+                      items: {
+                        type: 'object',
+                        properties: {
+                          index: { type: 'integer', minimum: 5, maximum: 10 },
+                          lineStyle: { type: 'integer' },
+                          weight: { type: 'integer' },
+                          color: { type: 'integer' },
+                        },
+                        required: ['index', 'lineStyle', 'weight', 'color'],
+                        additionalProperties: false,
+                      },
+                    },
+                  },
+                  additionalProperties: false,
+                },
               },
               additionalProperties: false,
             },

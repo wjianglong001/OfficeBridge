@@ -53,10 +53,13 @@
               <summary>连接与范围说明</summary>
               <p id="bridge-status">正在连接本地服务…</p>
               <p>
-                每次数据最多 512 KB。模型使用所选 Agent
-                已有配置，数据可能交给云端处理。
+                每次数据最多 512 KB。豆包支持切换当前对话的模型，其他 Agent
+                使用已有模型配置。数据可能交给云端处理。
               </p>
               <p>修改后不会自动保存文件。恢复记录和对话只保留在本侧栏。</p>
+              <p>
+                快速规划会对较大的选区提供首尾样例，其他数据由 AI 按需读取。
+              </p>
             </details>
           </div>
         </details>
@@ -119,7 +122,107 @@
               </svg>
               <span id="selection-summary">正在识别选区…</span>
             </div>
+            <details
+              id="composer-options"
+              class="popover composer-options"
+              hidden
+            >
+              <summary
+                class="icon-button"
+                aria-label="操作类型"
+                title="操作类型"
+              >
+                +
+              </summary>
+              <div class="menu-panel">
+                <div class="menu-heading">操作类型</div>
+                <select
+                  id="operation-type"
+                  hidden
+                  aria-hidden="true"
+                  tabindex="-1"
+                >
+                  <option value="auto">自动判断</option>
+                  <option value="data-entry">数据录入</option>
+                </select>
+                <div role="group" aria-label="操作类型">
+                  <button
+                    class="choice-item"
+                    type="button"
+                    data-operation="auto"
+                    aria-pressed="true"
+                  >
+                    自动判断
+                  </button>
+                  <button
+                    class="choice-item"
+                    type="button"
+                    data-operation="data-entry"
+                    aria-pressed="false"
+                  >
+                    数据录入
+                  </button>
+                </div>
+              </div>
+            </details>
             <div class="send-controls">
+              <div id="doubao-model-controls" hidden>
+                <details id="model-menu" class="popover model-menu">
+                  <summary
+                    class="model-trigger"
+                    aria-label="选择模型和推理强度"
+                    title="用于当前对话的下一条消息"
+                  >
+                    <span id="model-caption">自动</span
+                    ><span id="effort-caption">低</span>
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="m5 6 3 3 3-3" />
+                    </svg>
+                  </summary>
+                  <div class="menu-panel">
+                    <div class="menu-heading">模型</div>
+                    <div
+                      id="model-choices"
+                      role="group"
+                      aria-label="模型"
+                    ></div>
+                    <div class="menu-heading effort-heading">推理强度</div>
+                    <div
+                      id="effort-choices"
+                      role="group"
+                      aria-label="推理强度"
+                    ></div>
+                    <p id="model-menu-status" role="status"></p>
+                    <button id="refresh-models" type="button" hidden>
+                      重试读取模型
+                    </button>
+                  </div>
+                </details>
+                <p id="model-status" class="sr-only" role="status"></p>
+                <select
+                  id="model-selector"
+                  hidden
+                  aria-hidden="true"
+                  tabindex="-1"
+                  aria-label="豆包模型"
+                  title="豆包模型"
+                  aria-describedby="model-status"
+                  disabled
+                >
+                  <option value="">选择模型</option>
+                </select>
+                <select
+                  id="reasoning-selector"
+                  hidden
+                  aria-hidden="true"
+                  tabindex="-1"
+                  aria-label="推理强度"
+                  title="推理强度"
+                  disabled
+                >
+                  <option value="">模型默认</option>
+                </select>
+              </div>
               <button
                 id="analyze"
                 type="submit"

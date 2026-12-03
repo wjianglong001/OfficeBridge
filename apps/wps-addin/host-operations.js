@@ -222,7 +222,7 @@
       ...(scope === 'context' ? { hasSelection: data.selectionAvailable } : {}),
     };
   }
-  function style(cell) {
+  function style(cell, rich) {
     try {
       var font = cell.Font,
         interior = cell.Interior;
@@ -232,6 +232,11 @@
         fillColor: interior.Color,
         fillPattern: interior.Pattern,
       };
+      if (rich) {
+        result.appearance = extraFormat(cell);
+        delete result.appearance.cell.Locked;
+        delete result.appearance.cell.FormulaHidden;
+      }
       return typeof result.numberFormat === 'string' &&
         typeof result.bold === 'boolean' &&
         Number.isInteger(result.fillColor) &&
@@ -248,7 +253,7 @@
   function sameLiteralValue(actual, expected) {
     return actual === expected || (blank(actual) && blank(expected));
   }
-  function state(cell) {
+  function state(cell, rich) {
     var value = cell.Value2;
     if (value === undefined) value = null;
     if (!C.isCellValue(value))
@@ -267,7 +272,7 @@
     return {
       value: value,
       formula: formula,
-      style: style(cell),
+      style: style(cell, rich),
     };
   }
   function byteBudget(message) {
@@ -618,11 +623,21 @@
     }
     return descriptor;
   }
-  function queryCell(range, row, column, field, cells) {
+  function queryCell(range, row, column, field, cells, rich) {
     var key = JSON.stringify([range.sheetName, row, column]),
       record = onDemand.reads[key],
       cell;
-    if (record && own(record, field)) return record[field];
+    if (
+      record &&
+      own(record, field) &&
+      !(
+        field === 'styles' &&
+        rich &&
+        record.styles &&
+        !record.styles.appearance
+      )
+    )
+      return record[field];
     cell = (
       cells ||
       currentBook(onDemand.descriptor.workbookFullName).Worksheets.Item(
@@ -643,7 +658,7 @@
         typeof value === 'string' && value.charAt(0) === '=' ? value : null;
       onDemand.metrics.formulaReads++;
     } else {
-      value = style(cell);
+      value = style(cell, rich);
       onDemand.metrics.styleReads++;
     }
     if (!record)
@@ -700,6 +715,7 @@
             range.startColumn + c,
             field,
             cells,
+            o.includeAppearance,
           );
           budget.add(value);
           row.push(value);
@@ -819,52 +835,27 @@
     var descriptor = onDemand.descriptor,
       book = currentBook(descriptor.workbookFullName),
       names = [],
-      collections = Object.create(null),
       worksheets = book.Worksheets,
       count = worksheets.Count;
     for (var n = 1; n <= count; n++)
       names.push(String(worksheets.Item(n).Name));
     if (JSON.stringify(names) !== JSON.stringify(descriptor.sheetNames))
       throw new Error('工作表结构已变化，请重新发送。');
-    var keys = Object.keys(onDemand.reads),
-      slice = Date.now();
-    for (var keyIndex = 0; keyIndex < keys.length; keyIndex++) {
-      var key = keys[keyIndex];
-      var record = onDemand.reads[key],
-        cells =
-          collections[record.sheetName] ||
-          (collections[record.sheetName] = worksheets.Item(
-            record.sheetName,
-          ).Cells),
-        cell = cells.Item(record.row, record.column);
-      if (own(record, 'values')) {
-        onDemand.metrics.valueReads++;
-        if (!sameLiteralValue(cell.Value2, record.values))
-          throw new Error('本轮已读取的数据已变化，请重新发送。');
-      }
-      if (own(record, 'formulas')) {
-        var has = cell.HasFormula,
-          formula = has === false ? null : cell.Formula;
-        formula =
-          typeof formula === 'string' && formula.charAt(0) === '='
-            ? formula
-            : null;
-        onDemand.metrics.formulaReads++;
-        if (formula !== record.formulas)
-          throw new Error('本轮已读取的公式已变化，请重新发送。');
-      }
-      if (own(record, 'styles')) {
-        onDemand.metrics.styleReads++;
-        if (JSON.stringify(style(cell)) !== JSON.stringify(record.styles))
-          throw new Error('本轮已读取的格式已变化，请重新发送。');
-      }
-      if (keyIndex % 64 === 63 && Date.now() - slice >= 8) {
+    var blocks = chartBlocks({
+      sources: Object.keys(onDemand.reads).map(function (key) {
+        return onDemand.reads[key];
+      }),
+    });
+    var slice = Date.now();
+    for (var i = 0; i < blocks.length; i++) {
+      checkChartBlock(book, blocks[i], onDemand.metrics);
+      if (Date.now() - slice >= 8) {
         yield null;
         slice = Date.now();
       }
     }
   }
-  function* queryLoadSteps(range, tiny, chart) {
+  function* queryLoadSteps(range, tiny, chart, rich) {
     if (onDemand.descriptor.navigation) onDemand.lastResolved = range;
     if (
       onDemand.loaded.some(function (r) {
@@ -879,6 +870,12 @@
     })[0];
     if (
       existing &&
+      (!rich ||
+        existing.styles.every(function (row) {
+          return row.every(function (style) {
+            return style && style.appearance;
+          });
+        })) &&
       ((!tiny &&
         existing.rowCount === range.rowCount &&
         existing.columnCount === range.columnCount) ||
@@ -897,6 +894,7 @@
     }
     var data = yield* queryReadSteps(target, {
       fields: chart ? ['values', 'formulas'] : ['values', 'formulas', 'styles'],
+      includeAppearance: !!rich,
     });
     target.values = data.values;
     target.formulas = data.formulas;
@@ -1002,6 +1000,31 @@
       } else {
         if (onDemand.question)
           throw new Error('本轮正在等待用户选择，不能生成修改方案。');
+        var originalAppendRange = range,
+          appendAnchor =
+            name === 'officebridge_insert_rows'
+              ? C.tailAppendAnchor(range, params.row)
+              : null;
+        if (appendAnchor) {
+          range = descriptor.ranges.find(function (item) {
+            return (
+              item.sheetName === appendAnchor.sheetName &&
+              item.address === appendAnchor.address
+            );
+          });
+          if (!range) {
+            if (descriptor.ranges.length >= C.TABLE_LIMITS.ranges)
+              throw new Error('本轮定位范围超过 50 个。');
+            range = Object.assign(
+              { id: 'q' + onDemand.nextRange++ },
+              appendAnchor,
+            );
+            if (!C.authorizedRange(descriptor, range))
+              throw new Error('末行定位超出原范围。');
+            descriptor.ranges.push(range);
+          }
+          params = Object.assign({}, params, { rangeId: range.id, row: 1 });
+        }
         var ids =
           name === 'officebridge_propose_edits'
             ? Array.isArray(params.edits)
@@ -1025,6 +1048,10 @@
               selected,
               false,
               name === 'officebridge_create_chart',
+              name === 'officebridge_propose_edits' &&
+                params.edits.some(function (edit) {
+                  return edit.format && edit.format.appearance;
+                }),
             );
           }
         var snapshot = Object.assign({}, descriptor, {
@@ -1045,10 +1072,15 @@
               : name.indexOf('_columns') >= 0
                 ? undefined
                 : 'action';
+          var baselineBook = currentBook(descriptor.workbookFullName);
+          var appendRange =
+            name === 'officebridge_insert_rows'
+              ? plainAppendRange(baselineBook, range, params)
+              : null;
           var baseline = yield* captureColumnSteps(
-            currentBook(descriptor.workbookFullName),
-            onDemand.loaded,
-            mode,
+            baselineBook,
+            appendRange ? [appendRange] : onDemand.loaded,
+            appendRange ? 'append' : mode,
           );
           onDemand.metrics.baselineCaptures++;
           if (mode === 'rows') rowBaseline = baseline;
@@ -1073,6 +1105,8 @@
         if (plan) {
           captured = JSON.parse(JSON.stringify(snapshot));
           write = true;
+          if (appendAnchor && descriptor.navigation)
+            onDemand.lastResolved = originalAppendRange;
         }
       }
       if (!write) onDemand.cache[key] = JSON.parse(JSON.stringify(result));
@@ -1083,6 +1117,7 @@
                 result: result,
                 plan: onDemand.task,
                 snapshot: captured,
+                ...(appendAnchor ? { range: range } : {}),
               }
             : { result: result },
         ),
@@ -1237,7 +1272,7 @@
     }
     cell.NumberFormat = numberFormat;
   }
-  function restoreCell(cell, before) {
+  function restoreCell(cell, before, deferBorders) {
     if (!before.style) throw new Error('缺少恢复格式。');
     cell.NumberFormat =
       before.style.numberFormat === '@' && before.formula
@@ -1249,6 +1284,8 @@
     cell.Font.Bold = before.style.bold;
     cell.Interior.Color = before.style.fillColor;
     cell.Interior.Pattern = before.style.fillPattern;
+    if (before.style.appearance)
+      extraFormat(cell, before.style.appearance, deferBorders);
   }
   function removeSheet(sheet) {
     var host = app(),
@@ -1282,7 +1319,7 @@
     var range = sheet.Range(row + ':' + (row + count - 1));
     return range.EntireRow || range;
   }
-  function extraFormat(cell, restore) {
+  function extraFormat(cell, restore, deferBorders) {
     var result = { cell: {}, font: {}, borders: [] };
     var fields = [
       'HorizontalAlignment',
@@ -1321,14 +1358,15 @@
     }
     copy(cell, fields, restore ? restore.cell : result.cell);
     copy(cell.Font, fonts, restore ? restore.font : result.font);
-    if (restore)
-      restore.borders.forEach(function (border) {
-        var target = cell.Borders.Item(border.index);
-        target.LineStyle = border.lineStyle;
-        target.Weight = border.weight;
-        target.Color = border.color;
-      });
-    else {
+    if (restore) {
+      if (!deferBorders)
+        restore.borders.forEach(function (border) {
+          var target = cell.Borders.Item(border.index);
+          target.Weight = border.weight;
+          target.Color = border.color;
+          target.LineStyle = border.lineStyle;
+        });
+    } else {
       var borders = cell.Borders;
       if (borders && typeof borders.Item === 'function')
         [5, 6, 7, 8, 9, 10].forEach(function (index) {
@@ -1351,6 +1389,140 @@
         });
     }
     return result;
+  }
+  function matchesAppearance(actual, expected) {
+    if (!actual) return false;
+    return (
+      ['cell', 'font'].every(function (group) {
+        return Object.keys(expected[group]).every(function (key) {
+          return actual[group][key] === expected[group][key];
+        });
+      }) &&
+      expected.borders.every(function (border) {
+        return actual.borders.some(function (candidate) {
+          return Object.keys(border).every(function (key) {
+            return candidate[key] === border[key];
+          });
+        });
+      })
+    );
+  }
+  function borderState(cell, index) {
+    var border = cell.Borders.Item(index);
+    return {
+      index: index,
+      lineStyle: border.LineStyle,
+      weight: border.Weight,
+      color: border.Color,
+    };
+  }
+  function adjacentBorders(book, items) {
+    var owned = {},
+      result = {};
+    function key(sheet, row, column, edge) {
+      return JSON.stringify([sheet, row, column, edge]);
+    }
+    items.forEach(function (item) {
+      var appearance = item.edit.format && item.edit.format.appearance;
+      if (appearance)
+        appearance.borders.forEach(function (border) {
+          owned[key(item.sheetName, item.row, item.column, border.index)] =
+            true;
+        });
+    });
+    items.forEach(function (item) {
+      var appearance = item.edit.format && item.edit.format.appearance;
+      if (!appearance) return;
+      var sheet = book.Worksheets.Item(item.sheetName);
+      appearance.borders.forEach(function (border) {
+        var offsets = {
+            7: [0, -1, 10],
+            10: [0, 1, 7],
+            8: [-1, 0, 9],
+            9: [1, 0, 8],
+          },
+          offset = offsets[border.index];
+        if (!offset) return;
+        var row = item.row + offset[0],
+          column = item.column + offset[1],
+          edge = offset[2];
+        if (
+          row < 1 ||
+          column < 1 ||
+          row > sheet.Rows.Count ||
+          column > sheet.Columns.Count
+        )
+          return;
+        var id = key(item.sheetName, row, column, edge);
+        if (owned[id] || result[id]) return;
+        var cell = sheet.Cells.Item(row, column);
+        if (!cell.Borders || typeof cell.Borders.Item !== 'function') return;
+        result[id] = {
+          sheetName: item.sheetName,
+          row: row,
+          column: column,
+          before: borderState(cell, edge),
+        };
+      });
+    });
+    return Object.keys(result).map(function (key) {
+      return result[key];
+    });
+  }
+  function writeTransactionBorders(book, items, restore, neighbors) {
+    var jobs = [];
+    items.forEach(function (item) {
+      var appearance = restore
+        ? item.before.style.appearance
+        : item.edit.format && item.edit.format.appearance;
+      if (appearance)
+        appearance.borders.forEach(function (border) {
+          jobs.push({
+            sheetName: item.sheetName,
+            row: item.row,
+            column: item.column,
+            border: border,
+          });
+        });
+    });
+    (neighbors || []).forEach(function (item) {
+      if (item.before.lineStyle !== -4142)
+        jobs.push({
+          sheetName: item.sheetName,
+          row: item.row,
+          column: item.column,
+          border: item.before,
+        });
+    });
+    // Clearing one WPS edge also clears its neighbor. Finish all clears before
+    // restoring visible lines, including the surrounding untouched cells.
+    [false, true].forEach(function (visible) {
+      jobs.forEach(function (job) {
+        var border = job.border;
+        if ((border.lineStyle !== -4142) !== visible) return;
+        var target = book.Worksheets.Item(job.sheetName)
+          .Cells.Item(job.row, job.column)
+          .Borders.Item(border.index);
+        target.Weight = border.weight;
+        target.Color = border.color;
+        target.LineStyle = border.lineStyle;
+      });
+    });
+  }
+  function checkAdjacentBorders(book, neighbors, field) {
+    (neighbors || []).forEach(function (item) {
+      var actual = borderState(
+        book.Worksheets.Item(item.sheetName).Cells.Item(item.row, item.column),
+        item.before.index,
+      );
+      if (JSON.stringify(actual) !== JSON.stringify(item[field]))
+        throw new Error(
+          item.sheetName +
+            '!' +
+            C.cellAddress(item.row, item.column) +
+            ' 的相邻边框已变化。',
+        );
+    });
   }
   function nonemptyCollection(value) {
     return value && typeof value.Count === 'number' && value.Count > 0;
@@ -1762,7 +1934,9 @@
     });
     return blocks;
   }
-  function checkChartBlock(book, block) {
+  function checkChartBlock(book, block, metrics) {
+    var queryMetrics = metrics;
+    metrics = metrics || lastChartMetrics;
     var sheet = book.Worksheets.Item(block.sheetName),
       cells = sheet.Cells,
       matrix,
@@ -1784,11 +1958,12 @@
     } catch (_) {
       matrix = null;
     }
-    if (matrix) lastChartMetrics.bulkReads++;
+    if (matrix) metrics.bulkReads = (metrics.bulkReads || 0) + 1;
     block.rows.forEach(function (row, r) {
       row.forEach(function (record, c) {
         var cell, value;
         if (own(record, 'values')) {
+          if (queryMetrics) queryMetrics.valueReads++;
           if (matrix) value = matrix[r][c];
           else {
             cell = cells.Item(record.row, record.column);
@@ -1796,10 +1971,13 @@
           }
           if (!sameLiteralValue(value, record.values))
             throw new Error(
-              '本轮已读取的数据已有变化，请重新发送；未覆盖后续修改。',
+              queryMetrics
+                ? '本轮已读取的数据已变化，请重新发送。'
+                : '本轮已读取的数据已有变化，请重新发送；未覆盖后续修改。',
             );
         }
         if (own(record, 'formulas')) {
+          if (queryMetrics) queryMetrics.formulaReads++;
           var formula = null;
           if (!formulaFree) {
             cell = cell || cells.Item(record.row, record.column);
@@ -1815,11 +1993,16 @@
             );
         }
         if (own(record, 'styles')) {
+          if (queryMetrics) queryMetrics.styleReads++;
           cell = cell || cells.Item(record.row, record.column);
-          if (JSON.stringify(style(cell)) !== JSON.stringify(record.styles))
+          if (
+            JSON.stringify(
+              style(cell, !!(record.styles && record.styles.appearance)),
+            ) !== JSON.stringify(record.styles)
+          )
             throw new Error('已读取的格式已有变化，请重新发送。');
         }
-        lastChartMetrics.checkedCells++;
+        metrics.checkedCells = (metrics.checkedCells || 0) + 1;
       });
     });
   }
@@ -1867,6 +2050,8 @@
   }
   async function applyAsync(plan, options) {
     options = options || {};
+    var applyStarted = Date.now(),
+      profile = {};
     var original = captured,
       execution;
     if (options.signal && options.signal.aborted)
@@ -1875,6 +2060,7 @@
       execution = await options.prepare(captured, plan);
       if (captured !== original) throw new Error('方案已失效，请重新发送。');
     }
+    profile.prepareMs = Date.now() - applyStarted;
     if (options.signal && options.signal.aborted)
       throw new Error('任务已停止，未提交修改。');
     if (
@@ -1883,13 +2069,24 @@
       !plan.sheetActions.length ||
       plan.sheetActions[0].type !== 'chart'
     ) {
+      var checkStarted = Date.now();
       if (
         onDemand &&
         plan &&
         onDemand.descriptor.snapshotId === plan.snapshotId
       )
         await schedule(queryStableSteps(), options, plan.snapshotId);
-      return apply(plan);
+      profile.precheckMs = Date.now() - checkStarted;
+      try {
+        return apply(plan, profile);
+      } finally {
+        profile.totalMs = Date.now() - applyStarted;
+        if (typeof options.onTiming === 'function') {
+          try {
+            options.onTiming(profile);
+          } catch (_) {}
+        }
+      }
     }
     startChartMetrics();
     var prepared = chartPrepared(plan),
@@ -2312,7 +2509,92 @@
   function captureColumnState(book, ranges, mode, reusable, observed) {
     return drain(captureColumnSteps(book, ranges, mode, reusable, observed));
   }
+  function plainAppendRange(book, range, params) {
+    try {
+      if (
+        !range ||
+        book.Worksheets.Count !== 1 ||
+        !Number.isInteger(params.count) ||
+        params.count < 1 ||
+        params.count > 100 ||
+        !Array.isArray(params.values) ||
+        params.values.length !== params.count ||
+        !params.values[params.count - 1].some(function (v) {
+          return !blank(v);
+        })
+      )
+        return null;
+      var sheet = book.Worksheets.Item(range.sheetName),
+        used = bounds(sheet.UsedRange);
+      if (
+        range.startRow + params.row !== used.startRow + used.rowCount ||
+        range.startColumn !== used.startColumn ||
+        range.columnCount !== used.columnCount ||
+        sheet.UsedRange.HasFormula !== false
+      )
+        return null;
+      readPlainSheet(sheet, used);
+      return {
+        sheetName: range.sheetName,
+        startRow: used.startRow + used.rowCount,
+        startColumn: used.startColumn,
+        rowCount: params.count,
+        columnCount: used.columnCount,
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+  function readPlainSheet(sheet, used) {
+    if (sheet.UsedRange.HasFormula !== false)
+      throw new Error('表格新增了公式，请重新生成方案。');
+    if (
+      used.columnCount > 256 ||
+      used.rowCount * used.columnCount > C.TABLE_LIMITS.bytes / 5
+    )
+      throw new Error('追加校验范围过大。');
+    var values = [],
+      height = Math.max(1, Math.floor(256 / used.columnCount));
+    var budget = byteBudget('追加恢复数据超过 512 KB。');
+    for (var offset = 0; offset < used.rowCount; offset += height) {
+      var count = Math.min(height, used.rowCount - offset);
+      var matrix = sheet.Range(
+        C.rangeAddress(
+          used.startRow + offset,
+          used.startColumn,
+          count,
+          used.columnCount,
+        ),
+      ).Value2;
+      if (count === 1 && used.columnCount === 1 && !Array.isArray(matrix))
+        matrix = [[matrix]];
+      if (
+        !Array.isArray(matrix) ||
+        matrix.length !== count ||
+        matrix.some(function (row) {
+          return !Array.isArray(row) || row.length !== used.columnCount;
+        })
+      )
+        throw new Error('宿主未返回完整的批量数据。');
+      matrix.forEach(function (row) {
+        values.push(
+          row.map(function (value) {
+            if (value === undefined) value = null;
+            if (!C.isCellValue(value)) throw new Error('单元格内容不受支持。');
+            budget.add(value);
+            return blank(value) ? null : value;
+          }),
+        );
+      });
+    }
+    return values;
+  }
   function* captureColumnSteps(book, ranges, mode, reusable, observed) {
+    if (
+      mode === 'append' &&
+      (book.Worksheets.Count !== 1 || ranges.length !== 1)
+    )
+      throw new Error('追加方案的工作簿结构已变化，请重新发送。');
     if (app().Workbooks && app().Workbooks.Count > 1)
       throw new Error(
         '为完整恢复公式引用，请先只保留目标工作簿打开，再发送列操作。',
@@ -2367,6 +2649,8 @@
       var sheet = book.Worksheets.Item(index),
         used = bounds(sheet.UsedRange),
         frame = Object.assign({}, used);
+      var content = mode === 'append' ? readPlainSheet(sheet, used) : null;
+      if (mode === 'append') frame = Object.assign({}, ranges[0]);
       if (mode !== 'action') assertColumnSheet(sheet);
       else if (
         sheet.ProtectContents ||
@@ -2404,6 +2688,7 @@
         cells: [],
         formats: [],
         columns: [],
+        ...(mode === 'append' ? { content: content } : {}),
       });
     }
     var budget = byteBudget(
@@ -2582,6 +2867,10 @@
     };
   }
   function restoreColumnState(book, baseline) {
+    if (baseline.mode === 'append') {
+      assertColumnState(book, baseline);
+      return;
+    }
     baseline.sheets.forEach(function (record) {
       var sheet = book.Worksheets.Item(record.name);
       record.cells.forEach(function (entry) {
@@ -2650,7 +2939,7 @@
     if (action === 'insert') target.Insert();
     else target.Delete();
   }
-  function applyColumns(plan, rows) {
+  function applyColumns(plan, rows, profile) {
     if (!(rows ? rowBaseline : columnBaseline))
       throw new Error('行列操作恢复基线已失效，请重新发送。');
     var book = currentBook(plan.workbookFullName),
@@ -2659,7 +2948,10 @@
       range = captured.ranges.filter(function (item) {
         return item.id === change.rangeId;
       })[0];
+    var baselineStarted = Date.now();
+    if (profile) profile.appendOnly = before.mode === 'append';
     assertColumnState(book, before);
+    if (profile) profile.baselineCheckMs = Date.now() - baselineStarted;
     var summary = {
       sheetName: range.sheetName,
       action: change.action,
@@ -2699,6 +2991,7 @@
       throw new Error('插入后将超出工作表行列边界，未修改。');
     var previous = history,
       executed = false,
+      nativeAttempted = false,
       transaction = {
         workbookFullName: plan.workbookFullName,
         cells: [],
@@ -2707,11 +3000,14 @@
         incomplete: false,
       };
     try {
+      var nativeStarted = Date.now();
+      nativeAttempted = true;
       nativeColumns(book, summary, false);
       executed = true;
       before.sheets.forEach(function (record) {
         var sheet = book.Worksheets.Item(record.name);
-        if (typeof sheet.Calculate === 'function') sheet.Calculate();
+        if (before.mode !== 'append' && typeof sheet.Calculate === 'function')
+          sheet.Calculate();
       });
       // Check moved source literals and formats; native WPS updates formula references.
       before.sheets.forEach(function (record) {
@@ -2769,13 +3065,33 @@
         });
       before.sheets.forEach(function (record) {
         var sheet = book.Worksheets.Item(record.name);
-        if (typeof sheet.Calculate === 'function') sheet.Calculate();
+        if (before.mode !== 'append' && typeof sheet.Calculate === 'function')
+          sheet.Calculate();
       });
+      if (profile) profile.nativeWriteAndVerifyMs = Date.now() - nativeStarted;
+      var recoveryStarted = Date.now();
       transaction.columnChange.after = captureColumnState(
         book,
         before.specs,
         before.mode,
       );
+      if (before.mode === 'append') {
+        var source = before.sheets[0],
+          appended = transaction.columnChange.after.sheets[0];
+        if (
+          source.used.startRow !== appended.used.startRow ||
+          source.used.startColumn !== appended.used.startColumn ||
+          source.used.columnCount !== appended.used.columnCount ||
+          appended.used.rowCount !== source.used.rowCount + change.count ||
+          source.content.some(function (row, r) {
+            return row.some(function (value, c) {
+              return !sameLiteralValue(value, appended.content[r][c]);
+            });
+          })
+        )
+          throw new Error('追加后原有数据核对失败。');
+      }
+      if (profile) profile.recoveryCaptureMs = Date.now() - recoveryStarted;
       history = transaction;
       captured = null;
       columnBaseline = null;
@@ -2795,7 +3111,11 @@
         if (executed) {
           nativeColumns(book, summary, true);
           restoreColumnState(book, before);
-        } else assertColumnState(book, before);
+        } else {
+          if (before.mode === 'append' && nativeAttempted)
+            throw new Error('原生插入抛出异常，无法确认行结构是否改变。');
+          assertColumnState(book, before);
+        }
       } catch (restoreError) {
         transaction.incomplete = true;
         history = transaction;
@@ -2819,7 +3139,7 @@
       );
     }
   }
-  function apply(plan) {
+  function apply(plan, profile) {
     if (
       plan &&
       plan.sheetActions &&
@@ -2827,14 +3147,16 @@
       plan.sheetActions[0].type === 'chart'
     )
       return applyChart(plan);
+    var sourceCheckStarted = Date.now();
     if (onDemand && plan && onDemand.descriptor.snapshotId === plan.snapshotId)
       assertQueryStable();
+    if (profile) profile.sourceCheckMs = Date.now() - sourceCheckStarted;
     if (!captured || !C.isEditPlan(captured, plan))
       throw new Error('修改方案已失效或越过所选范围，请重新发送任务。');
     if (plan.columnChanges && plan.columnChanges.length)
-      return applyColumns(plan);
+      return applyColumns(plan, false, profile);
     if (plan.rowChanges && plan.rowChanges.length)
-      return applyColumns(plan, true);
+      return applyColumns(plan, true, profile);
     if (plan.sheetActions && plan.sheetActions.length)
       return applySheetAction(plan);
     if (!plan.edits.length && !plan.newSheets.length)
@@ -2864,7 +3186,13 @@
         row = range.startRow + edit.row,
         column = range.startColumn + edit.column;
       var cell = sheet.Cells.Item(row, column),
-        before = state(cell);
+        before = state(
+          cell,
+          !!(
+            range.styles[edit.row][edit.column] &&
+            range.styles[edit.row][edit.column].appearance
+          ),
+        );
       var expected = {
         value: range.values[edit.row][edit.column],
         formula: range.formulas[edit.row][edit.column],
@@ -2878,6 +3206,8 @@
             C.cellAddress(row, column) +
             ' 已被修改，请重新发送任务。',
         );
+      if (edit.format && edit.format.appearance && !before.style.appearance)
+        before = state(cell, true);
       transaction.cells.push({
         sheetName: range.sheetName,
         row: row,
@@ -2887,6 +3217,7 @@
         edit: edit,
       });
     });
+    transaction.neighborBorders = adjacentBorders(book, transaction.cells);
     var applied = [];
     try {
       transaction.cells.forEach(function (item) {
@@ -2916,7 +3247,21 @@
             cell.Interior.Pattern = 1;
             cell.Interior.Color = edit.format.fillColor;
           }
+          if (own(edit.format, 'fillPattern'))
+            cell.Interior.Pattern = edit.format.fillPattern;
+          if (edit.format.appearance)
+            extraFormat(cell, edit.format.appearance, true);
         }
+      });
+      writeTransactionBorders(
+        book,
+        transaction.cells,
+        false,
+        transaction.neighborBorders,
+      );
+      checkAdjacentBorders(book, transaction.neighborBorders, 'before');
+      transaction.neighborBorders.forEach(function (item) {
+        item.after = item.before;
       });
       plan.newSheets.forEach(function (result) {
         var sheet = book.Worksheets.Add();
@@ -2958,7 +3303,7 @@
             item.row,
             item.column,
           ),
-          after = state(cell),
+          after = state(cell, !!item.before.style.appearance),
           edit = item.edit;
         if (
           own(edit, 'formula') &&
@@ -2974,8 +3319,23 @@
           throw new Error('单元格值回读不一致。');
         if (edit.format)
           Object.keys(edit.format).forEach(function (key) {
-            if (!after.style || after.style[key] !== edit.format[key])
-              throw new Error('格式回读不一致。');
+            if (
+              !after.style ||
+              (key === 'appearance'
+                ? !matchesAppearance(
+                    after.style.appearance,
+                    edit.format.appearance,
+                  )
+                : after.style[key] !== edit.format[key])
+            )
+              throw new Error(
+                item.sheetName +
+                  '!' +
+                  C.cellAddress(item.row, item.column) +
+                  ' 的 ' +
+                  key +
+                  ' 格式回读不一致。',
+              );
           });
         item.after = after;
       });
@@ -3018,6 +3378,7 @@
                 item.column,
               ),
               item.before,
+              true,
             );
           } catch (_error) {
             failures.push(
@@ -3025,12 +3386,29 @@
             );
           }
         });
+      try {
+        writeTransactionBorders(
+          book,
+          transaction.cells,
+          true,
+          transaction.neighborBorders,
+        );
+        checkAdjacentBorders(book, transaction.neighborBorders, 'before');
+      } catch (_borderError) {
+        failures.push('相邻边框');
+      }
       applied.forEach(function (item) {
         try {
           var sheet = book.Worksheets.Item(item.sheetName);
           if (typeof sheet.Calculate === 'function') sheet.Calculate();
           if (
-            !same(state(sheet.Cells.Item(item.row, item.column)), item.before)
+            !same(
+              state(
+                sheet.Cells.Item(item.row, item.column),
+                !!item.before.style.appearance,
+              ),
+              item.before,
+            )
           )
             throw new Error('恢复回读不一致');
         } catch (_error) {
@@ -3116,11 +3494,12 @@
         throw new Error('列操作恢复未完整完成，请检查原表：' + error.message);
       }
     }
+    checkAdjacentBorders(book, history.neighborBorders, 'after');
     history.cells.forEach(function (item) {
       var sheet = book.Worksheets.Item(item.sheetName),
         cell = sheet.Cells.Item(item.row, item.column);
       assertWritable(sheet, cell);
-      if (!same(state(cell), item.after))
+      if (!same(state(cell, !!item.after.style.appearance), item.after))
         throw new Error(
           item.sheetName +
             '!' +
@@ -3150,8 +3529,11 @@
               item.column,
             ),
             item.before,
+            true,
           );
         });
+      writeTransactionBorders(book, record.cells, true, record.neighborBorders);
+      checkAdjacentBorders(book, record.neighborBorders, 'before');
       record.sheets
         .slice()
         .reverse()
@@ -3170,6 +3552,7 @@
                 item.row,
                 item.column,
               ),
+              !!item.before.style.appearance,
             ),
             item.before,
           )

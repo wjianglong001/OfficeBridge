@@ -6,6 +6,9 @@ import { loadWpsHost } from './wps-fixture.js';
 import type { AgentEvent } from '../packages/agents/src/index.js';
 import type { NativeMcpEndpoint } from '../packages/agents/src/doubao-native-mcp.js';
 import { APP_MODULE_BOOTSTRAP } from '../packages/agents/vendor/doubao-cli/app-modules.mjs';
+import { DoubaoNativeMcp } from '../packages/agents/src/doubao-native-mcp.js';
+import { tableTools } from '../packages/agents/src/table-tools.js';
+import type { DoubaoRpc } from '../packages/agents/src/doubao-driver.js';
 
 async function rpc(endpoint: NativeMcpEndpoint, method: string, params = {}) {
   const response = await fetch(endpoint.url, {
@@ -26,6 +29,7 @@ test('native MCP stages a plan through HTTP tools in one send and never applies 
   const workbook = host.clone(host.host.beginRead('context'));
   let endpoint!: NativeMcpEndpoint;
   let sends = 0;
+  let warmups = 0;
   const adapter = new DoubaoAdapter({
     nativeMcp: true,
     connect: async (mcp) => {
@@ -33,10 +37,15 @@ test('native MCP stages a plan through HTTP tools in one send and never applies 
       endpoint = mcp;
       return {
         conversationId: undefined,
+        async warmup() {
+          warmups++;
+          assert.equal(sends, 0);
+        },
         async send(text) {
           sends++;
           const body = JSON.parse(text);
           assert.equal(body.tools, undefined);
+          assert.match(body.instructions, /多个单元格修改合并/);
           assert.ok(!body.instructions.includes('每次回复仅返回一个 JSON'));
           await rpc(endpoint, 'initialize');
           assert.equal((await rpc(endpoint, 'tools/list')).tools.length, 17);
@@ -58,6 +67,9 @@ test('native MCP stages a plan through HTTP tools in one send and never applies 
             conversationId: '7333333333333',
             runId: '8333333333333',
             text: '清理方案已生成，请点击应用。',
+            prepareMs: 2,
+            completionMs: 8,
+            confirmationMs: 1,
           };
         },
         async cancel() {
@@ -68,6 +80,7 @@ test('native MCP stages a plan through HTTP tools in one send and never applies 
     },
   });
   const { id } = await adapter.openConversation();
+  assert.equal(warmups, 1);
   try {
     const events: AgentEvent[] = [];
     for await (const event of adapter.run({
@@ -81,6 +94,23 @@ test('native MCP stages a plan through HTTP tools in one send and never applies 
     }))
       events.push(event);
     assert.equal(sends, 1);
+    for (const phase of [
+      'native_prepare',
+      'native_completion',
+      'native_confirmation',
+      'mcp_first_tool',
+      'mcp_tools',
+      'mcp_after_tools',
+    ]) {
+      assert.ok(
+        events.some(
+          (event) =>
+            event.type === 'timing' &&
+            event.phase === phase &&
+            event.durationMs >= 0,
+        ),
+      );
+    }
     assert.equal(events.at(-1)?.type, 'complete');
     const proposal = events.find((e) => e.type === 'proposal');
     assert.ok(proposal?.type === 'proposal');
@@ -193,4 +223,109 @@ test('module discovery supports renamed registries and string module ids without
   );
   window.ambiguous = Object.assign([...registry], { push: registry.push });
   assert.throws(() => runInContext('desktopChunks()', context), /ambiguous/);
+});
+
+test('MCP warmup coalesces registration and tool discovery, reuses preparation, and cleans only its connector', async () => {
+  const calls = { register: 0, tools: 0, sandbox: 0, disconnect: 0 };
+  const client: DoubaoRpc = {
+    async evaluate(expression) {
+      if (expression.includes('const keys ='))
+        return {
+          params: { aid: '582478', device_id: 'fixture' },
+          accountId: 'fixture',
+          clientEnvId: '',
+        };
+      if (expression.includes('/create_personal?')) {
+        calls.register++;
+        return {
+          code: 0,
+          data: { connector: { connector_id: 'owned-connector' } },
+        };
+      }
+      if (expression.includes('getAllTools')) {
+        calls.tools++;
+        return tableTools;
+      }
+      if (expression.includes("appModule(req, 'sandbox')")) {
+        calls.sandbox++;
+        return { sandboxId: 'fixture-sandbox' };
+      }
+      if (expression.includes('/disconnect?')) {
+        calls.disconnect++;
+        assert.ok(expression.includes('owned-connector'));
+        return { code: 0, data: {} };
+      }
+      if (expression.includes('/list_by_user?'))
+        return { code: 0, data: { items: [], has_more: false } };
+      if (expression.includes('triggerUpdate')) return undefined;
+      throw Error('Unexpected renderer expression');
+    },
+    async send() {
+      return {};
+    },
+    subscribe() {
+      return () => {};
+    },
+    close() {},
+  };
+  const mcp = new DoubaoNativeMcp(
+    client,
+    { url: 'http://127.0.0.1:12345/mcp', headers: [] },
+    async () => {},
+  );
+  try {
+    await Promise.all([mcp.warmup(), mcp.warmup()]);
+    assert.deepEqual(calls, {
+      register: 1,
+      tools: 1,
+      sandbox: 0,
+      disconnect: 0,
+    });
+    const first = await mcp.prepare();
+    const next = await mcp.prepare('7333333333333');
+    assert.equal(calls.tools, 1);
+    assert.equal(calls.sandbox, 1);
+    assert.equal(first.sandboxId, next.sandboxId);
+    assert.notEqual(first.localMessageId, next.localMessageId);
+    assert.equal(first.localConnectors.length, 1);
+  } finally {
+    await mcp.close();
+  }
+  assert.equal(calls.disconnect, 1);
+  await assert.rejects(mcp.warmup(), /已关闭/);
+});
+
+test('MCP preparation failure is retained without automatic registration retry', async () => {
+  let registers = 0;
+  const client: DoubaoRpc = {
+    async evaluate(expression) {
+      if (expression.includes('const keys ='))
+        return {
+          params: { aid: '582478', device_id: 'fixture' },
+          accountId: 'fixture',
+          clientEnvId: '',
+        };
+      if (expression.includes('/create_personal?')) {
+        registers++;
+        return { code: 1 };
+      }
+      throw Error('Unexpected renderer expression');
+    },
+    async send() {
+      return {};
+    },
+    subscribe() {
+      return () => {};
+    },
+    close() {},
+  };
+  const mcp = new DoubaoNativeMcp(
+    client,
+    { url: 'http://127.0.0.1:12345/mcp', headers: [] },
+    async () => {},
+  );
+  await assert.rejects(mcp.warmup(), /未确认成功/);
+  await assert.rejects(mcp.warmup(), /未确认成功/);
+  assert.equal(registers, 1);
+  await mcp.close();
 });

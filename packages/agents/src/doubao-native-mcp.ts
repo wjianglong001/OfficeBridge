@@ -14,12 +14,24 @@ export interface NativeMcpEndpoint {
   headers: { name: string; value: string }[];
 }
 
-/** One owned connector per sidebar session, registered only on first send. */
+/** One owned connector and immutable tool catalog per sidebar session. */
 export class DoubaoNativeMcp {
   private connectorId = '';
   private workspace = '';
   private sandboxId = '';
   private registration: Promise<void> | undefined;
+  private toolsReady:
+    | Promise<
+        Array<{
+          connectorId: string;
+          mcpToolsList: Array<{
+            name: string;
+            description: string;
+            inputSchema: string;
+          }>;
+        }>
+      >
+    | undefined;
   private closing = false;
   private closeTask: Promise<void> | undefined;
   constructor(
@@ -80,8 +92,14 @@ export class DoubaoNativeMcp {
     );
   }
 
-  async prepare(conversationId?: string) {
+  async warmup() {
+    await this.identity();
     if (this.closing) throw new Error('MCP 会话已关闭。');
+    this.toolsReady ??= this.discoverTools();
+    return this.toolsReady;
+  }
+
+  private async discoverTools() {
     this.registration ??= this.register();
     await this.registration;
     const deadline = Date.now() + 15000;
@@ -106,7 +124,7 @@ export class DoubaoNativeMcp {
       JSON.stringify(tableTools.map((tool) => tool.name).sort())
     )
       throw new Error('豆包加载的 MCP 工具清单与办公桥不匹配。');
-    const localConnectors = [
+    return [
       {
         connectorId: this.connectorId,
         mcpToolsList: tools.map((tool) => ({
@@ -116,6 +134,11 @@ export class DoubaoNativeMcp {
         })),
       },
     ];
+  }
+
+  async prepare(conversationId?: string) {
+    const localConnectors = await this.warmup();
+    if (this.closing) throw new Error('MCP 会话已关闭。');
     this.workspace ||= await mkdtemp(join(tmpdir(), 'OfficeBridge-MCP-'));
     const localMessageId = randomUUID();
     const localConversationId = 'officebridge_' + randomUUID();
@@ -160,6 +183,7 @@ export class DoubaoNativeMcp {
     return this.closeTask;
   }
   private async cleanup() {
+    await this.toolsReady?.catch(() => {});
     await this.registration?.catch(() => {});
     try {
       if (this.connectorId) {

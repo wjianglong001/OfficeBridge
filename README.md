@@ -10,7 +10,9 @@ AI 回复支持 Markdown 排版，包括标题、列表、表格、引用和代�
 
 首个宿主是 Windows WPS 表格，后续计划适配 Microsoft Excel。OfficeBridge 连接用户本地的 AI Agent，由 Agent 理解需求和规划操作，由表格宿主提供实际的读写能力。
 
-> 当前试验分支版本为 0.12.11-mcp.1，通过 `--doubao-mcp` 启用豆包原生 MCP，详情见 [豆包接入说明](docs/doubao.md)。0.12.10 基线已推送 main。包含豆包云端接口兼容改进、处理耗时明细和 Markdown 渲染，尚未发布到 GitHub。新增 WPS 原生入口包，完整解压后在 WPS 普通“加载项”中选择 XLL，可进入完整办公桥启动流程；原生验证包的侧栏与选区读取已由用户确认，完整后台自动启动及真实 Agent 操作仍需单独实机验收。单元格修改参数在宿主执行前预检，公式漏写等号等错误会返回具体字段，Agent 可在同一轮有限纠正；不自动补等号或放宽公式安全规则。图表排序参数的依赖错误在进入宿主前提示，允许 Agent 在同一轮有限纠正，不再因此使读取失效；普通图表沿用源数据行序，分组排序须显式指定汇总模式。任务根据真实进展判断超时，WorkBuddy 持续思考或准备工具时不再被 120 秒总时限误中断；仍保留无响应与总时长上限。读取参数在进入宿主前预检，允许 Agent 在本轮有限修正；投影数据单独保留原范围尺寸。表格工具失败会展示首次真实错误并停止本轮，保留已应用的前一步；WorkBuddy 的 429 提示不再暗示积分不足。在侧栏选择豆包即可连接，无需单独运行脚本：未运行时自动启动；已运行但接口未开启时，在侧栏确认“重启并连接”，取消则保持原 Agent 对话。所有主动表格操作统一经后台执行模块调度，聊天只展示进度、方案和结果。统计、检查、清洗、方案校验和图表计算在 Worker 中运行；宿主分段读取数据，修改先预览再应用。侧栏直接显示实时选区，完整选区值随消息提供，由 Agent 判断并补充取数。支持 Codex、WorkBuddy 和豆包 Windows 接入，共用 17 个工具，保留 512 KB 体积预算。验证边界见 [表格操作说明](docs/table-operations.md)。
+当前桌面版本为 **1.0.0**。从 [GitHub Release](https://github.com/wjianglong001/OfficeBridge/releases/tag/v1.0.0) 下载豆包独立版 `OfficeBridge-Doubao.exe`。标准版 `OfficeBridge.exe` 提供 Codex / WorkBuddy，可从源码构建。双击管理安装、启动、停止与卸载，后台隐藏运行，无需额外安装 Node.js。两版默认端口分别为 47631 和 47632。旧便携版和 XLL 的迁移步骤见 [桌面安装与生命周期](docs/desktop-lifecycle.md)。
+
+豆包独立版内嵌办公桥图标。在「数据录入」中直接粘贴记录，默认追加到当前表末尾，允许重复。列数完整、可直接对应的结构化输入可在本地生成预览，点击「应用」后写入。更新请双击新版 exe 并点击「安装并启动」，然后重新打开 WPS 侧栏。参见 [使用说明](docs/doubao.md#数据录入操作类型)。
 
 ## 核心体验：直接提问，按需定位
 
@@ -101,9 +103,15 @@ AI 回复支持 Markdown 排版，包括标题、列表、表格、引用和代�
 
 当前使用需要 Windows WPS，以及已安装、已登录的 Agent。OfficeBridge 的 exe 包含自身运行时，不包含 WPS 或 Agent；WorkBuddy 使用其桌面包自带的 CLI 和运行时；豆包连接已启用的仅本机客户端接口，见 [接入说明](docs/doubao.md)。
 
-### 方式一：在 WPS 中选择原生加载项
+### 双击安装豆包版
 
-从 [GitHub Releases](https://github.com/wjianglong001/OfficeBridge/releases/latest) 下载 `OfficeBridge-WPS-0.12.9.zip` 并完整解压，保持 `WPS` 文件夹中的 XLL、`OfficeBridgeService.exe` 和许可文件在一起。在 WPS 表格进入 **工具 → 加载项 → 浏览**，选择 `OfficeBridgeWPS.xll`，勾选并确定；使用普通“加载项”，不要选择“COM 加载项”。构建目录中的对应文件为 [OfficeBridgeWPS.xll](release/wps/0.12.10/WPS/OfficeBridgeWPS.xll)。
+从 [GitHub Release](https://github.com/wjianglong001/OfficeBridge/releases/tag/v1.0.0) 下载 `OfficeBridge-Doubao.exe`。双击并选择「安装并启动」，确认 WPS 信任提示后重新打开 WPS 表格，从办公桥工具栏打开侧栏。关闭管理窗口后，服务继续在后台运行。再次双击同一个 EXE 可管理启动、停止、升级和卸载。
+
+开发者可用 `npm run package:desktop:doubao` 或 `npm run package:desktop` 分别构建豆包版或标准版。生成的文件保存在 `release/`。
+
+### 历史版本：在 WPS 中选择原生加载项
+
+维护原生加载项时，从 [0.12.9 历史 Release](https://github.com/wjianglong001/OfficeBridge/releases/tag/v0.12.9) 下载 `OfficeBridge-WPS-0.12.9.zip` 并完整解压，保持 `WPS` 文件夹中的 XLL、`OfficeBridgeService.exe` 和许可文件在一起。在 WPS 表格进入 **工具 → 加载项 → 浏览**，选择 `OfficeBridgeWPS.xll`，勾选并确定；使用普通“加载项”，不要选择“COM 加载项”。
 
 如出现 WPS 的“信任并安装”，由用户确认。原生入口核验同目录后台后，通过普通进程创建启动固定的 `OfficeBridgeService.exe`，健康检查通过后打开完整侧栏；无需另找启动脚本或安装 Node.js/npm。已运行的兼容后台可直接复用。该流程不使用 `OAAssist.ShellExecute`，系统拒绝启动时显示真实错误码，不自动重试。
 
@@ -111,17 +119,15 @@ AI 回复支持 Markdown 排版，包括标题、列表、表格、引用和代�
 
 **验收边界：** XLL 验证包的侧栏与读取已通过用户实测；完整包的 WPS 冷启动、实际 Agent 任务和写入仍需实机验证。开发者直接启动的后台、复用已有后台，以及独立烟测都不能证明 WPS 自动启动已完成。
 
-### 方式二：双击 Windows exe
+### 历史版本：带控制台的便携版
 
-从构建产物目录 `release/` 获取 [OfficeBridge.exe](release/OfficeBridge.exe)，双击即可启动，无需安装 Node.js 或 npm。
+运行 `npm run package:win -- --legacy` 可构建历史便携入口 `release/OfficeBridge.exe`。双击即可启动。
 
 程序自动打开 WPS 安装页面。首次使用时，在 OfficeBridge 行点击安装，确认 WPS 信任提示；保存文件后重新打开 WPS 表格。已安装过加载项时，启动程序后即可在 WPS 中打开办公桥。
 
 **保持程序窗口运行**，关闭窗口或按 Ctrl+C 会停止服务。这一版是带控制台的便携程序。重复启动会复用同端口已运行的兼容 OfficeBridge 服务，其他程序占用端口时会提示错误。
 
-`release/` 是本地生成目录，不随源码提交。普通用户从 [GitHub Releases](https://github.com/wjianglong001/OfficeBridge/releases/latest) 下载 WPS ZIP 发行包；开发者可通过下方命令自行打包，CI 也会上传名为 `OfficeBridge-windows-x64` 的构建产物。
-
-### 方式三：通过 npm 启动
+### 开发调试：通过 npm 启动
 
 需要 Node.js 22.16+（推荐 24 LTS）和 npm，在项目目录执行：
 
@@ -139,7 +145,7 @@ npm start
 
 默认服务地址为 <http://127.0.0.1:4318>。浏览器可查看开发预览，读取真实表格需要从 WPS 加载项内打开。
 
-### exe / npm 入口的加载项安装
+### 便携版及 npm 入口的加载项安装
 
 采用上述原生入口时不需要先打开浏览器安装页。exe / npm 服务启动后，用 Edge 或 Chrome 打开：
 

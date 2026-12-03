@@ -14,6 +14,7 @@ import {
   isWorkbookDescriptor,
   authorizedSnapshot,
   authorizedRange,
+  tailAppendAnchor,
   readOptions,
   ReadParameterError,
   ToolParameterError,
@@ -132,9 +133,23 @@ class RemoteTableTask implements TableTask {
       const reply = await this.call(name, args);
       if (this.signal.aborted) throw new Error('任务已停止。');
       if (reply.range !== undefined) {
+        const params = args as Record<string, unknown>;
+        const original = this.descriptor.ranges.find(
+          (range) => range.id === params.rangeId,
+        );
+        const anchor =
+          name === 'officebridge_insert_rows'
+            ? tailAppendAnchor(original, params.row)
+            : undefined;
+        const returnedRange = reply.range;
         if (
-          name !== 'officebridge_resolve_range' ||
-          !authorizedRange(this.descriptor, reply.range)
+          !authorizedRange(this.descriptor, returnedRange) ||
+          (name !== 'officebridge_resolve_range' &&
+            (!anchor ||
+              !Object.entries(anchor).every(
+                ([key, value]) =>
+                  returnedRange[key as keyof typeof anchor] === value,
+              )))
         )
           throw new Error('宿主返回了未授权的定位范围。');
         const existing = this.descriptor.ranges.find(
@@ -163,6 +178,18 @@ class RemoteTableTask implements TableTask {
           !isEditPlan(reply.snapshot, reply.plan)
         )
           throw new Error('宿主返回了越界或无效的修改方案。');
+        if (name === 'officebridge_insert_rows' && reply.range) {
+          const change = reply.plan.rowChanges?.[0];
+          const params = args as Record<string, unknown>;
+          if (
+            change?.action !== 'insert' ||
+            change.row !== 1 ||
+            change.rangeId !== reply.range.id ||
+            change.count !== params.count ||
+            JSON.stringify(change.values) !== JSON.stringify(params.values)
+          )
+            throw new Error('宿主返回的追加位置或数据与原请求不一致。');
+        }
         this.snapshot = reply.snapshot;
         this.plan = reply.plan;
       }

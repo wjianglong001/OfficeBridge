@@ -1,6 +1,6 @@
 {
   "name": "office-bridge",
-  "version": "0.12.11-mcp.1",
+  "version": "1.0.0",
   "private": true,
   "license": "MIT",
   "description": "Connect local AI agents to office applications.",
@@ -17,13 +17,16 @@
     "start": "node dist/apps/bridge/src/index.js",
     "package:win": "npm run build && node scripts/package-windows.mjs",
     "test:exe": "node scripts/smoke-windows.mjs",
+    "package:desktop:doubao": "npm run package:win -- --versioned --desktop --doubao",
+    "package:desktop": "npm run package:win -- --versioned --desktop",
+    "test:desktop": "node scripts/smoke-desktop.mjs --both --versioned",
     "typecheck": "tsc --noEmit",
     "pretest": "npm run wps:prepare",
-    "test": "tsx --test tests/bridge.test.ts tests/protocol.test.ts tests/analysis.test.ts tests/codex.test.ts tests/table.test.ts tests/actions.test.ts tests/workbuddy.test.ts tests/doubao.test.ts tests/on-demand.test.ts tests/scope-navigation.test.ts tests/continuation.test.ts tests/execution.test.ts tests/agent-diagnostics.test.ts tests/doubao-connection.test.ts tests/run-watchdog.test.ts tests/wps-bootstrap.test.ts tests/markdown.test.ts tests/doubao-mcp.test.ts",
+    "test": "tsx --test tests/bridge.test.ts tests/desktop.test.ts tests/protocol.test.ts tests/analysis.test.ts tests/codex.test.ts tests/table.test.ts tests/actions.test.ts tests/workbuddy.test.ts tests/doubao.test.ts tests/doubao-models.test.ts tests/on-demand.test.ts tests/scope-navigation.test.ts tests/continuation.test.ts tests/execution.test.ts tests/agent-diagnostics.test.ts tests/doubao-connection.test.ts tests/run-watchdog.test.ts tests/wps-bootstrap.test.ts tests/markdown.test.ts tests/doubao-mcp.test.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "npm run typecheck && npm test && npm run format:check",
-    "package:wps": "npm run package:win && node scripts/package-wps-native.mjs",
+    "package:wps": "npm run package:win -- --legacy && node scripts/package-wps-native.mjs",
     "test:wps-package": "node scripts/smoke-wps-native.mjs && node scripts/verify-wps-native.mjs"
   },
   "overrides": {
@@ -37,6 +40,7 @@
     "markdown-it": "^15.0.3",
     "postject": "^1.0.0-alpha.6",
     "prettier": "^3.9.10",
+    "resedit": "3.1.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "wpsjs": "2.2.3"

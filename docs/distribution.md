@@ -1,8 +1,31 @@
 # Windows 分发与 WPS 原生入口
 
+## 当前桌面交付（1.0.0）
+
+客户入口统一为无控制台窗口的管理 exe。豆包独立版使用 `OfficeBridge-Doubao.exe`（47631），标准版使用 `OfficeBridge.exe`（47632，仅 Codex / WorkBuddy）。双击管理安装、启动、停止和卸载，管理窗口关闭后后台继续工作。安装窗口可选择登录 Windows 时自动启动后台。安装在当前用户 LocalAppData，不修改 WPS 安装目录。
+
+- 构建豆包版：`npm run package:desktop:doubao`。
+- 发布豆包版：推送与 `package.json` 版本一致的 `v` 标签。Windows CI 构建并验证 EXE，将 EXE、SHA-256 校验文件和第三方许可发布到 GitHub Release。
+- 构建标准版：`npm run package:desktop`。
+- 两版隔离生命周期检查：`npm run test:exe -- --desktop --both --versioned`。
+- `package:win` 默认构建桌面标准版；开发/历史便携构建须显式传 `--legacy`，旧快速规划及 MCP 试验参数继续保留为开发入口。
+- 桌面版 EXE 内嵌办公桥图标，支持 16–256 像素。在注入 SEA 运行资源前写入图标，独立检查同时校验 EXE 内的图标及生命周期。
+
+管理界面使用 Windows 自带 PowerShell / .NET Windows Forms，后台与资源由 exe 内嵌，无需外部 Node.js。用户只操作 exe，不需要手工执行脚本；后台与辅助进程隐藏运行。企业禁用 PowerShell 的环境需要另行适配。本测试版无代码签名。
+
+安装使用 WPS 自带 58890 发布接口，该端口属于 WPS，未改变。办公桥运行端口已独立，不能把两者混为一谈。卸载调用 WPS 官方 disable 操作并回读，可能保留一条禁用的登记记录，但不再加载本产品。已运行的 WPS 页面需要重新打开。
+
+卸载只处理本安装拥有的后台、启动项及程序文件；未知文件和用户数据保留。若正在运行安装目录中的管理程序，最后的 exe 文件在窗口退出后由隐藏清理进程删除。旧便携版、旧 XLL 不属于新安装，需从旧入口移除，不能按进程名批量结束。流程与验证边界见 [桌面生命周期](desktop-lifecycle.md)。
+
+## 历史便携与原生 XLL 交付
+
+以下是旧入口的历史说明，不是当前客户安装步骤。
+
 ## 交付范围
 
-原生 MCP 试验分支版本为 `0.12.11-mcp.1`，通过独立 exe 参数 `--doubao-mcp` 启用。试验构建使用版本目录，0.12.10 的 WPS 安装包保留为回退基线。此分支未发布 Release。
+快速规划测试版 `0.12.13-fast.4` 提供 `OfficeBridge-fast.exe`，构建使用 `npm run package:win -- --versioned --fast`，验证使用 `npm run test:exe -- --versioned --fast`。运行时先退出旧后台。订单由豆包结合真实表格示例判断，本地提供候选和格式继承，模型确认或修正后生成待应用方案。具体完成规则和验证边界见 `docs/releases/v0.12.13-fast.4.md`。
+
+原生 MCP 试验分支版本为 `0.12.11-mcp.4`，专用 `OfficeBridge-mcp.exe` 双击即启用。通过 `npm run package:win -- --versioned --mcp` 构建，`npm run test:exe -- --versioned --mcp` 验证。侧栏支持读取豆包当前账号的可选模型和推理强度档位，并用所选参数新建对话。试验构建使用版本目录，0.12.10 的 WPS 安装包保留为回退基线。此分支未发布 Release。
 
 当前本地测试版本 0.12.10 提供 WPS 原生入口包、独立 exe 和 npm 三个入口。独立 `OfficeBridge.exe` 内置 Node.js、桥接代码和 WPS 静态资源，无需安装 Node.js、npm 或下载源码。开发者继续使用 `npm run dev`，也可 `npm run build` 后 `npm start`。
 
@@ -32,7 +55,7 @@ XLL 在 WPS 内运行本机引导线程，监听 `127.0.0.1:43192`。完整后�
 
 ## 打包约定
 
-正式发行包从 [GitHub Releases](https://github.com/wjianglong001/OfficeBridge/releases/latest) 下载。本地 `release/wps/` 按宿主分层，ZIP 内使用 `WPS/` 目录，入口为 `OfficeBridgeWPS.xll`；Microsoft Excel 适配将独立分发，当前 WPS XLL 不能作为 Excel 加载项使用。
+当前豆包版从 [GitHub Releases](https://github.com/wjianglong001/OfficeBridge/releases/latest) 下载。历史原生 XLL 可通过 `npm run package:wps` 在本地构建，产物保存在 `release/wps/`，ZIP 内入口为 `WPS/OfficeBridgeWPS.xll`。Microsoft Excel 宿主适配计划独立分发。
 
 使用 Node.js 官方 Single Executable Application（SEA）、esbuild 和 postject。在 Windows x64、Node.js 24 LTS 上运行 `npm ci`、`npm run package:win`，生成 `release/OfficeBridge.exe` 和 SHA-256 校验文件。只打包列出的加载项资源，不能包含工作区、用户数据、Agent 配置或凭证。
 

@@ -196,7 +196,7 @@ await replaceOwnFile(
     '#define NATIVE_ADDIN_VERSION ' + JSON.stringify(deploy.version),
     '#define NATIVE_DEPLOY_JSON ' + JSON.stringify(JSON.stringify(deploy)),
     '#define NATIVE_INVOKE_JSON ' + JSON.stringify(JSON.stringify(invoke)),
-    '#define NATIVE_BACKEND_PORT 4318',
+    '#define NATIVE_BACKEND_PORT 47632',
     '#define NATIVE_BRIDGE_PROTOCOL_VERSION ' + JSON.stringify(protocolVersion),
     'static const BYTE NATIVE_BACKEND_SHA256[32] = {' +
       backendSha256
@@ -306,7 +306,7 @@ await replaceOwnFile(
       '7. 分析直接返回；修改先预览，只有点击“应用”后才写入，可按现有能力恢复最近一次修改。',
       '8. 不要删除或移动正在使用的文件夹。WPS 退出不保证独立后台同步退出。',
       '',
-      '默认后台仅监听 http://127.0.0.1:4318；引导仅监听 http://127.0.0.1:43192。',
+      '默认后台仅监听 http://127.0.0.1:47632；引导仅监听 http://127.0.0.1:43192。',
       '端口被其他程序占用、后台身份不匹配，或系统拒绝启动时明确显示原因及错误码；不关闭其他程序，不自动换端口，不自动重试。',
       '此包仅供 WPS 表格使用，不是 Microsoft Excel 加载项。',
       '此包尚未配置代码签名；WPS 实机安装、后台启动和真实 Agent 操作需单独验收。',

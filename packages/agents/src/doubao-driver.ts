@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
 import {
+  DoubaoModelCatalogUnavailableError,
+  readDoubaoModels,
+  type DoubaoModel,
+} from './doubao-models.js';
+import {
   DoubaoCdp,
   doubaoEndpoint,
   findDoubaoTarget,
@@ -10,6 +15,7 @@ import {
   AUTOMATIC_MODEL_PROTOCOL,
   runtimeParameters,
   sendChatCompletion,
+  switchConversationModel,
 } from '../vendor/doubao-cli/protocol.mjs';
 import { readTurn, stopTurn } from '../vendor/doubao-cli/turns.mjs';
 import {
@@ -19,6 +25,11 @@ import {
 
 export interface DoubaoDriver {
   readonly conversationId: string | undefined;
+  listModels?(): Promise<DoubaoModel[]>;
+  prepareDefaultModel?(): Promise<string>;
+  selectModel?(id: string, reasoningEffort?: string): Promise<string>;
+  readonly reasoningEffortName?: string | undefined;
+  warmup?(): Promise<void>;
   send(
     message: string,
     conversationId?: string,
@@ -27,6 +38,9 @@ export interface DoubaoDriver {
     runId: string;
     text: string;
     readbackMs?: number;
+    prepareMs?: number;
+    completionMs?: number;
+    confirmationMs?: number;
   }>;
   cancel(): Promise<boolean>;
   close(): void | Promise<void>;
@@ -79,10 +93,12 @@ async function fingerprint(client: DoubaoRpc) {
 }
 
 class NativeDoubaoDriver implements DoubaoDriver {
+  private model: DoubaoModel | undefined;
   private receipt: any;
   private nativeId: string | undefined;
   private closed = false;
   private active = false;
+  private selectingModel = false;
   private inFlight = false;
   private stopping: Promise<boolean> | undefined;
   private nativeMcp: DoubaoNativeMcp | undefined;
@@ -102,9 +118,89 @@ class NativeDoubaoDriver implements DoubaoDriver {
     return this.nativeId;
   }
 
+  async listModels(timeoutMs?: number) {
+    await this.identity();
+    const models = await withApp(app, () =>
+      readDoubaoModels(this.client, timeoutMs),
+    );
+    await this.identity();
+    return models;
+  }
+
+  async prepareDefaultModel() {
+    if (this.nativeId || this.active || this.model)
+      throw new Error('默认模型只能在新会话准备时设置。');
+    let models: DoubaoModel[];
+    try {
+      models = await this.listModels(3000);
+    } catch (error) {
+      if (!(error instanceof DoubaoModelCatalogUnavailableError)) throw error;
+      await this.identity();
+      return '自动';
+    }
+    const model = models.find(
+      (item) => item.id === AUTOMATIC_MODEL_PROTOCOL.key,
+    );
+    const low = model?.reasoningOptions?.find((option) => option.name === '低');
+    this.model = model && low ? { ...model, reasoningEffort: low.id } : model;
+    return model?.name ?? '自动';
+  }
+
+  get reasoningEffortName() {
+    return this.model?.reasoningOptions?.find(
+      (option) => option.id === this.model?.reasoningEffort,
+    )?.name;
+  }
+
+  async selectModel(id: string, reasoningEffort?: string) {
+    if (this.active || this.inFlight || this.selectingModel)
+      throw new Error('请等待当前豆包任务或模型切换完成。');
+    this.selectingModel = true;
+    try {
+      const model = (await this.listModels()).find((item) => item.id === id);
+      if (!model) throw new Error('这个模型当前不可选，请刷新豆包模型列表。');
+      if (
+        reasoningEffort !== undefined &&
+        !model.reasoningOptions?.some((option) => option.id === reasoningEffort)
+      )
+        throw new Error(
+          '这个模型当前不支持所选推理强度，请刷新模型列表后重选。',
+        );
+      const selected =
+        reasoningEffort === undefined ? model : { ...model, reasoningEffort };
+      if (this.nativeId) {
+        try {
+          await withApp(app, () =>
+            switchConversationModel(
+              this.client,
+              this.nativeId!,
+              selected.id,
+              selected.reasoningEffort,
+            ),
+          );
+        } catch {
+          throw new Error(
+            '豆包未确认当前对话的模型切换，请核对可用模型后重试。',
+          );
+        }
+        await this.identity();
+      }
+      this.model = selected;
+      return selected.name;
+    } finally {
+      this.selectingModel = false;
+    }
+  }
+
   private async identity() {
     if (this.closed || (await fingerprint(this.client)) !== this.account)
       throw new Error('account_changed');
+  }
+
+  async warmup() {
+    await this.identity();
+    await this.nativeMcp?.warmup();
+    await this.identity();
   }
 
   private async completedReply(runId: string, wait = false) {
@@ -152,22 +248,34 @@ class NativeDoubaoDriver implements DoubaoDriver {
   }
 
   async send(message: string, conversationId?: string) {
-    if (this.active || this.closed || this.nativeId !== conversationId)
+    if (
+      this.selectingModel ||
+      this.active ||
+      this.closed ||
+      this.nativeId !== conversationId
+    )
       throw new Error('native_conversation_mismatch');
-    await this.identity();
     this.active = true;
     this.cancelled = false;
     this.inFlight = true;
     this.stopping = undefined;
     this.receipt = undefined;
     try {
+      await this.identity();
+      const prepareStarted = performance.now();
       const native = await this.nativeMcp?.prepare(conversationId);
+      const prepareMs = Math.round(performance.now() - prepareStarted);
       if (this.cancelled || this.closed) throw new Error('cancelled');
+      const completionStarted = performance.now();
+      let recoveryConfirmationStarted: number | undefined;
       const result = await withApp(app, () =>
         sendChatCompletion(this.client, {
           conversationId,
           message,
-          model: AUTOMATIC_MODEL_PROTOCOL,
+          model: this.model?.protocol ?? AUTOMATIC_MODEL_PROTOCOL,
+          ...(this.model?.reasoningEffort
+            ? { reasoningEffort: this.model.reasoningEffort }
+            : {}),
           timeoutMs: 90000,
           waitForReply: true,
           workspace: '/officebridge',
@@ -214,6 +322,7 @@ class NativeDoubaoDriver implements DoubaoDriver {
           this.receipt?.conversationId === this.nativeId &&
           /^\d{12,24}$/.test(this.receipt?.runId ?? '')
         ) {
+          recoveryConfirmationStarted = performance.now();
           const recovered = await this.completedReply(
             String(this.receipt.runId),
           ).catch(() => undefined);
@@ -221,7 +330,18 @@ class NativeDoubaoDriver implements DoubaoDriver {
         }
         throw error;
       });
-      if ('recovered' in result) return result.recovered;
+      if ('recovered' in result)
+        return {
+          ...result.recovered,
+          prepareMs,
+          completionMs: Math.round(
+            recoveryConfirmationStarted! - completionStarted,
+          ),
+          confirmationMs: Math.round(
+            performance.now() - recoveryConfirmationStarted!,
+          ),
+        };
+      const completionMs = Math.round(performance.now() - completionStarted);
       await this.identity();
       if (
         (!result.completed && !this.nativeMcp) ||
@@ -242,7 +362,17 @@ class NativeDoubaoDriver implements DoubaoDriver {
       if (!this.nativeMcp) this.inFlight = false;
       // The desktop stream can omit text deltas, and brief is only a preview.
       // Read the exact completed turn, never another chat or an inferred turn.
-      return await this.completedReply(String(result.runId), !!this.nativeMcp);
+      const confirmationStarted = performance.now();
+      const reply = await this.completedReply(
+        String(result.runId),
+        !!this.nativeMcp,
+      );
+      return {
+        ...reply,
+        prepareMs,
+        completionMs,
+        confirmationMs: Math.round(performance.now() - confirmationStarted),
+      };
     } finally {
       this.active = false;
     }

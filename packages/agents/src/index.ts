@@ -22,7 +22,19 @@ export interface AgentRequest {
 export type AgentEvent =
   | {
       type: 'timing';
-      phase: 'native_round' | 'native_readback' | 'table_tool';
+      phase:
+        | 'native_round'
+        | 'native_readback'
+        | 'table_tool'
+        | 'local_order'
+        | 'local_data_entry'
+        | 'table_context'
+        | 'native_prepare'
+        | 'native_completion'
+        | 'native_confirmation'
+        | 'mcp_first_tool'
+        | 'mcp_tools'
+        | 'mcp_after_tools';
       round: number;
       durationMs: number;
     }
@@ -38,12 +50,40 @@ export type AgentEvent =
   | { type: 'complete'; notice?: string }
   | { type: 'error'; code: string; message: string };
 
+export interface ConversationSettings {
+  modelId?: string;
+  reasoningEffort?: string;
+  operationType?: 'auto' | 'data-entry';
+}
+
 /** Each implementation owns its supported invocation interface, not user credentials. */
 export interface AgentAdapter {
   readonly id: AgentId;
   probe(): Promise<{ available: boolean; reason?: string }>;
   /** The agent owns conversation history. IDs only address conversations opened here. */
-  openConversation(replaceId?: string): Promise<{ id: string }>;
+  openConversation(
+    replaceId?: string,
+    modelId?: string,
+    reasoningEffort?: string,
+    operationType?: 'auto' | 'data-entry',
+  ): Promise<{ id: string; modelName?: string; reasoningEffortName?: string }>;
+  updateConversationSettings?(
+    id: string,
+    settings: ConversationSettings,
+  ): Promise<{
+    id: string;
+    operationType: 'auto' | 'data-entry';
+    modelName?: string;
+    reasoningEffortName?: string;
+  }>;
+  listModels?(): Promise<
+    Array<{
+      id: string;
+      name: string;
+      reasoningEffort?: string;
+      reasoningOptions?: Array<{ id: string; name: string }>;
+    }>
+  >;
   closeConversation(id: string): Promise<void>;
   dispose(): void;
   run(request: AgentRequest): AsyncIterable<AgentEvent>;

@@ -7,7 +7,7 @@ const source = await readFile(
   new URL('../apps/wps-bootstrap/launcher.js', import.meta.url),
   'utf8',
 );
-const ENTRY = 'http://127.0.0.1:4318/wps/taskpane.html';
+const ENTRY = 'http://127.0.0.1:47632/wps/taskpane.html';
 const READY = { state: 'ready', entryUrl: ENTRY };
 const OFFLINE = { state: 'offline', entryUrl: ENTRY };
 const STARTING = { state: 'starting', entryUrl: ENTRY };

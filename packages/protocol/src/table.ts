@@ -10,11 +10,22 @@ export const TABLE_LIMITS = {
   rows: 100,
 } as const;
 export type Scope = 'selection' | 'rows' | 'columns' | 'sheet' | 'workbook';
+export interface CellAppearance {
+  cell: Record<string, number | boolean | string>;
+  font: Record<string, number | boolean | string>;
+  borders: {
+    index: number;
+    lineStyle: number;
+    weight: number;
+    color: number;
+  }[];
+}
 export interface CellStyle {
   numberFormat: string;
   bold: boolean;
   fillColor: number;
   fillPattern: number;
+  appearance?: CellAppearance;
 }
 export interface TableRange {
   id: string;
@@ -48,7 +59,7 @@ export interface CellEdit {
   column: number;
   value?: CellValue;
   formula?: string;
-  format?: { numberFormat?: string; bold?: boolean; fillColor?: number };
+  format?: Partial<CellStyle>;
 }
 export interface ResultSheet {
   name: string;
@@ -128,6 +139,58 @@ function matrix(
     )
   );
 }
+export function isCellAppearance(value: unknown): value is CellAppearance {
+  if (!object(value) || !only(value, ['cell', 'font', 'borders'])) return false;
+  const cellRules: Record<string, (v: unknown) => boolean> = {
+    HorizontalAlignment: (v) =>
+      typeof v === 'number' &&
+      [-4131, -4108, -4152, -4130, -4117, 1, 5, 7].includes(v),
+    VerticalAlignment: (v) =>
+      typeof v === 'number' && [-4160, -4108, -4107, -4130, -4117].includes(v),
+    WrapText: (v) => typeof v === 'boolean',
+    Orientation: (v) =>
+      integer(v, -90, 90) ||
+      (typeof v === 'number' && [-4170, -4171, -4166, -4128].includes(v)),
+    IndentLevel: (v) => integer(v, 0, 250),
+    ShrinkToFit: (v) => typeof v === 'boolean',
+  };
+  const fontRules: Record<string, (v: unknown) => boolean> = {
+    Name: (v) => text(v, 128),
+    Size: (v) =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 409,
+    Color: (v) => integer(v, -2147483648, 2147483647),
+    Italic: (v) => typeof v === 'boolean',
+    Underline: (v) =>
+      typeof v === 'number' && [-4142, -4119, 2, 4, 5].includes(v),
+    Strikethrough: (v) => typeof v === 'boolean',
+    Superscript: (v) => typeof v === 'boolean',
+    Subscript: (v) => typeof v === 'boolean',
+  };
+  const validFields = (fields: unknown, rules: typeof cellRules) =>
+    object(fields) &&
+    Object.entries(fields).every(
+      ([key, entry]) => Object.hasOwn(rules, key) && rules[key]!(entry),
+    );
+  return (
+    validFields(value.cell, cellRules) &&
+    validFields(value.font, fontRules) &&
+    Array.isArray(value.borders) &&
+    value.borders.length <= 6 &&
+    new Set(value.borders.map((b: unknown) => (object(b) ? b.index : null)))
+      .size === value.borders.length &&
+    value.borders.every(
+      (b: unknown) =>
+        object(b) &&
+        only(b, ['index', 'lineStyle', 'weight', 'color']) &&
+        integer(b.index, 5, 10) &&
+        typeof b.lineStyle === 'number' &&
+        [1, -4115, 4, 5, -4118, -4119, 13, -4142].includes(b.lineStyle) &&
+        typeof b.weight === 'number' &&
+        [1, 2, -4138, 4].includes(b.weight) &&
+        integer(b.color, -2147483648, 2147483647),
+    )
+  );
+}
 function isStyle(value: unknown): boolean {
   return (
     value === null ||
@@ -136,7 +199,8 @@ function isStyle(value: unknown): boolean {
       value.numberFormat.length <= 256 &&
       typeof value.bold === 'boolean' &&
       integer(value.fillColor, -2147483648, 2147483647) &&
-      integer(value.fillPattern, -5000, 100))
+      integer(value.fillPattern, -5000, 100) &&
+      (value.appearance === undefined || isCellAppearance(value.appearance)))
   );
 }
 export function cellAddress(row: number, column: number): string {
@@ -339,18 +403,28 @@ export function editParameterIssue(
       if (
         !object(edit.format) ||
         !Object.keys(edit.format).length ||
-        !only(edit.format, ['numberFormat', 'bold', 'fillColor']) ||
+        !only(edit.format, [
+          'numberFormat',
+          'bold',
+          'fillColor',
+          'fillPattern',
+          'appearance',
+        ]) ||
         (edit.format.numberFormat !== undefined &&
           (!text(edit.format.numberFormat, 128) ||
             /[\r\n]/.test(edit.format.numberFormat))) ||
         (edit.format.bold !== undefined &&
           typeof edit.format.bold !== 'boolean') ||
         (edit.format.fillColor !== undefined &&
-          !integer(edit.format.fillColor, 0, 16777215))
+          !integer(edit.format.fillColor, 0, 16777215)) ||
+        (edit.format.fillPattern !== undefined &&
+          !integer(edit.format.fillPattern, -5000, 100)) ||
+        (edit.format.appearance !== undefined &&
+          !isCellAppearance(edit.format.appearance))
       )
         return issue(
           'format',
-          'format 仅支持有效的 numberFormat、布尔 bold 和 0–16777215 的整数 fillColor。',
+          'format 的数字格式、粗体、填充或 appearance（对齐、字体、边框）参数无效。',
         );
     }
     if (!hasValue && !hasFormula && !edit.format)

@@ -101,24 +101,48 @@ export function createBridgeServer(
     analysisIdleTimeoutMs?: number;
     analysisMaxDurationMs?: number;
     doubaoConnection?: ReturnType<typeof createDoubaoConnection>;
+    edition?: 'doubao' | 'standard';
+    lifecycle?: {
+      token: string;
+      instance: string;
+      version: string;
+      stop: () => void;
+    };
   } = {},
 ) {
   const hostBroker = new HostBroker();
   const continuations = new Continuations();
   const doubaoConnection = options.doubaoConnection ?? createDoubaoConnection();
-  const adapters = new Map(
+  const adapters = new Map<string, AgentAdapter>(
     (
       options.adapters ??
       (options.adapter
         ? [options.adapter]
         : [
-            new CodexAdapter(),
-            new WorkBuddyAdapter(),
-            new DoubaoAdapter({
-              nativeMcp: process.env.OFFICEBRIDGE_DOUBAO_TRANSPORT === 'mcp',
-            }),
+            ...(options.edition === 'doubao'
+              ? []
+              : [new CodexAdapter(), new WorkBuddyAdapter()]),
+            ...(options.edition === 'standard'
+              ? []
+              : [
+                  new DoubaoAdapter({
+                    nativeMcp:
+                      process.env.OFFICEBRIDGE_DOUBAO_TRANSPORT === 'mcp',
+                    fastPlanning:
+                      options.edition === 'doubao' ||
+                      process.env.OFFICEBRIDGE_DOUBAO_TRANSPORT === 'fast',
+                  }),
+                ]),
           ])
-    ).map((adapter) => [adapter.id, adapter]),
+    )
+      .filter(
+        (adapter) =>
+          !options.edition ||
+          (options.edition === 'doubao'
+            ? adapter.id === 'doubao'
+            : ['codex', 'workbuddy'].includes(adapter.id)),
+      )
+      .map((adapter) => [adapter.id, adapter]),
   );
   const token = randomBytes(32).toString('hex');
   let busy = false;
@@ -159,12 +183,34 @@ export function createBridgeServer(
     }
     const analyzePath =
       request.url === '/api/v1/analyze' || request.url === '/api/v1/run';
+    if (request.url === '/api/v1/lifecycle/stop' && options.lifecycle) {
+      if (
+        request.method !== 'POST' ||
+        request.headers['x-officebridge-lifecycle'] !== options.lifecycle.token
+      ) {
+        json(response, 403, { error: 'unauthorized' });
+        return;
+      }
+      json(response, 200, { stopping: true });
+      setImmediate(options.lifecycle.stop);
+      return;
+    }
+    const settingsPath = request.url === '/api/v1/conversations/settings';
     const conversationPath =
+      settingsPath ||
       request.url === '/api/v1/conversations' ||
       request.url === '/api/v1/conversations/close';
     const hostResultPath = request.url === '/api/v1/host-result';
     const doubaoConnectionPath =
       request.url === '/api/v1/agents/doubao/connect';
+    const modelsPath = request.url === '/api/v1/agents/doubao/models';
+    if (
+      options.edition === 'standard' &&
+      (modelsPath || doubaoConnectionPath || settingsPath)
+    ) {
+      json(response, 404, { error: 'agent_not_in_edition' });
+      return;
+    }
     const cancelContinuationPath =
       request.url === '/api/v1/continuations/cancel';
     if (
@@ -175,6 +221,7 @@ export function createBridgeServer(
           conversationPath ||
           hostResultPath ||
           doubaoConnectionPath ||
+          modelsPath ||
           cancelContinuationPath)
       )
     ) {
@@ -209,9 +256,19 @@ export function createBridgeServer(
       };
       json(response, 200, {
         ...health,
+        ...(options.edition ? { edition: options.edition } : {}),
+        ...(options.lifecycle
+          ? {
+              version: options.lifecycle.version,
+              instance: options.lifecycle.instance,
+              pid: process.pid,
+            }
+          : {}),
         ...(process.env.OFFICEBRIDGE_DOUBAO_TRANSPORT === 'mcp'
           ? { doubaoTransport: 'mcp' }
-          : {}),
+          : process.env.OFFICEBRIDGE_DOUBAO_TRANSPORT === 'fast'
+            ? { doubaoTransport: 'fast' }
+            : {}),
       });
       return;
     }
@@ -232,17 +289,19 @@ export function createBridgeServer(
           ),
         );
         json(response, 200, {
-          agents: plannedAgents.map((agent) =>
-            statuses.has(agent.id)
-              ? {
-                  ...agent,
-                  status: statuses.get(agent.id)!.available
-                    ? 'ready'
-                    : 'unavailable',
-                  reason: statuses.get(agent.id)!.reason ?? null,
-                }
-              : agent,
-          ),
+          agents: plannedAgents
+            .filter((agent) => !options.edition || adapters.has(agent.id))
+            .map((agent) =>
+              statuses.has(agent.id)
+                ? {
+                    ...agent,
+                    status: statuses.get(agent.id)!.available
+                      ? 'ready'
+                      : 'unavailable',
+                    reason: statuses.get(agent.id)!.reason ?? null,
+                  }
+                : agent,
+            ),
         });
       } catch {
         json(response, 503, {
@@ -261,6 +320,7 @@ export function createBridgeServer(
       conversationPath ||
       hostResultPath ||
       doubaoConnectionPath ||
+      modelsPath ||
       cancelContinuationPath
     ) {
       if (request.method !== 'POST') {
@@ -310,6 +370,40 @@ export function createBridgeServer(
         json(response, hostBroker.reply(input) ? 200 : 410, {
           status: 'received_or_expired',
         });
+        return;
+      }
+      if (modelsPath) {
+        if (busy) {
+          json(response, 409, {
+            error: 'busy',
+            message: '正在处理任务，请稍后重试。',
+          });
+          return;
+        }
+        if (
+          !input ||
+          Array.isArray(input) ||
+          typeof input !== 'object' ||
+          Object.keys(input).length
+        ) {
+          json(response, 400, { error: 'invalid_request' });
+          return;
+        }
+        busy = true;
+        try {
+          const adapter = adapters.get('doubao');
+          if (!adapter?.listModels)
+            throw new Error('当前豆包连接不支持模型列表。');
+          json(response, 200, { models: await adapter.listModels() });
+        } catch (error) {
+          json(response, 503, {
+            error: 'models_unavailable',
+            message:
+              error instanceof Error ? error.message : '无法读取模型列表。',
+          });
+        } finally {
+          busy = false;
+        }
         return;
       }
       if (doubaoConnectionPath) {
@@ -363,6 +457,7 @@ export function createBridgeServer(
         return;
       }
       if (conversationPath) {
+        const agentId = settingsPath ? 'doubao' : input?.agentId;
         if (
           !input ||
           typeof input !== 'object' ||
@@ -370,8 +465,32 @@ export function createBridgeServer(
           (input.id !== undefined &&
             (typeof input.id !== 'string' ||
               !/^[\w-]{1,100}$/.test(input.id))) ||
-          (input.agentId !== undefined && typeof input.agentId !== 'string') ||
-          Object.keys(input).some((key) => key !== 'id' && key !== 'agentId')
+          (input.agentId !== undefined &&
+            (settingsPath || typeof input.agentId !== 'string')) ||
+          (settingsPath &&
+            (typeof input.id !== 'string' ||
+              (input.modelId === undefined &&
+                input.operationType === undefined))) ||
+          (input.modelId !== undefined &&
+            (agentId !== 'doubao' ||
+              typeof input.modelId !== 'string' ||
+              !/^[\w.-]{1,150}$/.test(input.modelId))) ||
+          Object.keys(input).some(
+            (key) =>
+              key !== 'id' &&
+              key !== 'agentId' &&
+              key !== 'modelId' &&
+              key !== 'reasoningEffort' &&
+              key !== 'operationType',
+          ) ||
+          (input.operationType !== undefined &&
+            (agentId !== 'doubao' ||
+              !['auto', 'data-entry'].includes(input.operationType))) ||
+          (input.reasoningEffort !== undefined &&
+            (agentId !== 'doubao' ||
+              !input.modelId ||
+              typeof input.reasoningEffort !== 'string' ||
+              !/^[1-9]\d{0,8}$/.test(input.reasoningEffort)))
         ) {
           json(response, 400, { error: 'invalid_request' });
           return;
@@ -397,7 +516,34 @@ export function createBridgeServer(
         }
         busy = true;
         try {
-          const adapter = adapters.get(input.agentId ?? 'codex');
+          if (settingsPath) {
+            const owner = conversations.get(input.id);
+            if (owner?.id !== 'doubao' || !owner.updateConversationSettings) {
+              json(response, 404, {
+                error: 'conversation_lost',
+                message: '当前豆包对话不可用，请检查连接。',
+              });
+              return;
+            }
+            const settings = await owner.updateConversationSettings(input.id, {
+              modelId: input.modelId,
+              reasoningEffort: input.reasoningEffort,
+              operationType: input.operationType,
+            });
+            if (conversations.get(input.id) !== owner) {
+              json(response, 404, {
+                error: 'conversation_lost',
+                message: '当前豆包对话已关闭。',
+              });
+              return;
+            }
+            json(response, 200, settings);
+            return;
+          }
+          const adapter = adapters.get(
+            input.agentId ??
+              (options.edition === 'doubao' ? 'doubao' : 'codex'),
+          );
           if (!adapter) {
             json(response, 400, {
               error: 'unsupported_agent',
@@ -408,6 +554,9 @@ export function createBridgeServer(
           const previous = conversations.get(input.id);
           const conversation = await adapter.openConversation(
             previous === adapter ? input.id : undefined,
+            input.modelId,
+            input.reasoningEffort,
+            input.operationType,
           );
           if (response.destroyed) {
             await adapter.closeConversation(conversation.id);
@@ -422,9 +571,13 @@ export function createBridgeServer(
           json(response, 200, { ...conversation, agentId: adapter.id });
         } catch (error) {
           json(response, 503, {
-            error: 'conversation_failed',
+            error: settingsPath ? 'settings_failed' : 'conversation_failed',
             message:
-              error instanceof Error ? error.message : '无法创建 Agent 会话。',
+              error instanceof Error
+                ? error.message
+                : settingsPath
+                  ? '无法更新豆包设置。'
+                  : '无法创建 Agent 会话。',
           });
         } finally {
           busy = false;
@@ -500,7 +653,7 @@ export function createBridgeServer(
       const adapter =
         path === '/api/v1/run'
           ? conversations.get(input.conversationId)!
-          : adapters.get('codex');
+          : adapters.get(options.edition === 'doubao' ? 'doubao' : 'codex');
       if (!adapter) {
         busy = false;
         json(response, 503, { error: 'agent_unavailable' });
@@ -540,7 +693,9 @@ export function createBridgeServer(
           requestId: randomUUID(),
           prompt: resume
             ? `上一方案已由用户点击应用并成功执行。请继续本会话中用户原始任务尚未完成的步骤，不扩展任务、不重复已应用操作。待办步骤：${JSON.stringify(resume.nextStep)}。请按需重新读取最新工作簿；后续修改仍只生成待应用方案，等待用户确认。若原任务已全部完成，请直接汇报，不登记续办。`
-            : input.prompt.trim(),
+            : adapter.id === 'doubao' && path === '/api/v1/run'
+              ? input.prompt
+              : input.prompt.trim(),
           ...(!lazy
             ? {
                 context:
@@ -672,7 +827,30 @@ export function createBridgeServer(
       return;
     }
     try {
-      const body = await readWpsAsset(asset[0]!);
+      let body = await readWpsAsset(asset[0]!);
+      if (options.edition && path === '/wps/taskpane.html') {
+        let html = body.toString('utf8');
+        if (options.edition === 'doubao') {
+          html = html
+            .replace('<body>', '<body data-edition="doubao">')
+            .replace(/<option value="(?:codex|workbuddy)">[^<]*<\/option>/g, '')
+            .replace('<label for="agent-selector">使用 Agent</label>', '')
+            .replace(
+              '<select id="agent-selector">',
+              '<select id="agent-selector" hidden>',
+            )
+            .replaceAll('正在连接 Codex', '正在连接豆包')
+            .replace('id="agent-name">Codex', 'id="agent-name">豆包')
+            .replace('<h1>办公桥</h1>', '<h1>办公桥 · 豆包</h1>');
+        } else html = html.replace('<option value="doubao">豆包</option>', '');
+        body = Buffer.from(html);
+      }
+      if (options.edition === 'doubao' && path === '/wps/ribbon.xml')
+        body = Buffer.from(
+          body
+            .toString('utf8')
+            .replace('label="OfficeBridge"', 'label="办公桥·豆包"'),
+        );
       response.writeHead(200, { 'Content-Type': asset[1]! });
       response.end(body);
     } catch {

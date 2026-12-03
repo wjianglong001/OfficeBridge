@@ -104,7 +104,9 @@ export async function stopConfirmedDoubao(installation: DoubaoInstallation) {
   // No user-supplied commands or paths are executed. Validate every process
   // identity before stopping any; a replaced PID is never intentionally killed.
   const script = `$ErrorActionPreference='Stop'
-$expected = @([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')) | ConvertFrom-Json)
+# Windows PowerShell 5 emits a JSON array as one pipeline object. An outer
+# @() would nest it, so each loop item would incorrectly contain all processes.
+$expected = ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')) | ConvertFrom-Json)
 $targets = @()
 foreach ($item in $expected) {
   $process = Get-Process -Id $item.pid -ErrorAction SilentlyContinue

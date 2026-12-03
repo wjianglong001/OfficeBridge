@@ -10,3 +10,9 @@ await cp(
   new URL('../dist/packages/agents/vendor/', import.meta.url),
   { recursive: true },
 );
+
+await cp(
+  new URL('../apps/bridge/desktop/', import.meta.url),
+  new URL('../dist/apps/bridge/desktop/', import.meta.url),
+  { recursive: true },
+);

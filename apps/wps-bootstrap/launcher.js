@@ -1,7 +1,7 @@
 /* global Application, wps */
 (function () {
   'use strict';
-  var ENTRY_URL = 'http://127.0.0.1:4318/wps/taskpane.html';
+  var ENTRY_URL = 'http://127.0.0.1:47632/wps/taskpane.html';
   var BOOTSTRAP_ORIGIN = 'http://127.0.0.1:43192';
   var active = null;
   var root = document.getElementById('launcher');

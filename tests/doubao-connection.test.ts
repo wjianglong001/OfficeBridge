@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import {
+  stopConfirmedDoubao,
+  type DoubaoProcess,
+} from '../packages/agents/src/doubao-launch.js';
 import {
   createDoubaoConnection,
   DoubaoConnectionChangedError,
@@ -8,6 +17,76 @@ import {
 import { DoubaoDiscoveryError } from '../packages/agents/src/doubao-cdp.js';
 import { createBridgeServer } from '../apps/bridge/src/server.js';
 import { fakeAdapter } from './fixtures.js';
+
+test(
+  'Windows restart validates and exits multiple owned fixture processes without nesting the JSON array',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'OfficeBridge-stop-fixture-'));
+    const executable = join(root, 'Doubao.exe');
+    const children: ReturnType<typeof spawn>[] = [];
+    try {
+      await copyFile(process.execPath, executable);
+      for (let i = 0; i < 2; i++) {
+        const child = spawn(
+          executable,
+          ['-e', 'setInterval(()=>{},1000); process.stdout.write("ready");'],
+          { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
+        );
+        children.push(child);
+        await once(child.stdout!, 'data');
+      }
+      const ids = children.map((child) => child.pid!);
+      const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ConvertTo-Json -Compress -InputObject @(Get-Process -Id ${ids.join(',')} | ForEach-Object { @{pid=$_.Id; executable=$_.Path; created=$_.StartTime.ToUniversalTime().ToString('o'); main=$true} })`;
+      const { stdout } = await promisify(execFile)(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        { windowsHide: true, timeout: 5000 },
+      );
+      const processes: DoubaoProcess[] = JSON.parse(stdout);
+      assert.equal(processes.length, 2);
+      for (const item of processes) {
+        assert.ok(ids.includes(item.pid));
+        assert.equal(item.executable.toLowerCase(), executable.toLowerCase());
+      }
+      const installation = { executable, running: true, processes };
+      await assert.rejects(
+        stopConfirmedDoubao({
+          ...installation,
+          processes: processes.map((item) => ({
+            ...item,
+            created: 'changed-identity',
+          })),
+        }),
+        /未能完成退出/,
+      );
+      assert.ok(
+        children.every(
+          (child) => child.exitCode === null && child.signalCode === null,
+        ),
+        'identity mismatch must not kill either process',
+      );
+      const exits = children.map((child) => once(child, 'exit'));
+      await stopConfirmedDoubao(installation);
+      await Promise.all(exits);
+      assert.ok(
+        children.every(
+          (child) => child.exitCode !== null || child.signalCode !== null,
+        ),
+      );
+    } finally {
+      for (const child of children) {
+        if (child.pid && child.exitCode === null && child.signalCode === null) {
+          const exited = once(child, 'exit');
+          child.kill();
+          await exited;
+        }
+      }
+      assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep));
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 const unavailable = () =>
   new DoubaoDiscoveryError('endpoint_unavailable', '接口未开启');

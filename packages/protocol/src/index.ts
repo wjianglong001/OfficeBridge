@@ -1,5 +1,5 @@
 export const PROTOCOL_VERSION = '0.6.0';
-export const DEFAULT_PORT = 4318;
+export const DEFAULT_PORT = 47632;
 export const SELECTION_SAMPLE_LIMITS = { rows: 20, columns: 15 } as const;
 
 export type CellValue = string | number | boolean | null;

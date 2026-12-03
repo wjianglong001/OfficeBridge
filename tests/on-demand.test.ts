@@ -684,6 +684,38 @@ test('cancelled and forged write replies never become applicable plans', async (
   assert.equal(forged.proposal(), null);
 });
 
+test('a narrowed append reply cannot change the original physical target or values', async () => {
+  const m = await loadWpsHost();
+  m.select(1, 1, 3, 2);
+  const descriptor = m.clone(m.host.beginRead('context'));
+  const args = { rangeId: 'r1', row: 3, count: 1, values: [['new', 4]] };
+  const staged = m.clone(
+    m.host.executeQuery(
+      descriptor.snapshotId,
+      'officebridge_insert_rows',
+      args,
+    ),
+  );
+  assert.equal(staged.range.address, 'A3:B3');
+  for (const mode of ['anchor', 'row', 'values']) {
+    const reply = structuredClone(staged);
+    if (mode === 'anchor')
+      Object.assign(reply.range, { startRow: 2, address: 'A2:B2' });
+    if (mode === 'row') reply.plan.rowChanges[0].row = 0;
+    if (mode === 'values') reply.plan.rowChanges[0].values = [['changed', 4]];
+    const task = createTableTask(
+      structuredClone(descriptor),
+      async () => reply,
+      new AbortController().signal,
+    );
+    await assert.rejects(
+      async () => task.run('officebridge_insert_rows', args),
+      /未授权的定位范围|与原请求不一致/,
+    );
+    assert.equal(task.proposal(), null);
+  }
+});
+
 test('bounded bulk reads use only requested column blocks and fall back safely on hosts without a matrix API', async () => {
   const m = await loadWpsHost({
     Data: Array.from({ length: 105 }, (_, i) => [i, 'secret', i + 1]),
@@ -845,5 +877,53 @@ test('real HTTP streams carry host read requests before a fake Agent response, p
       })
     ).status,
     410,
+  );
+});
+
+test('freshness checks reuse bounded matrix reads and still reject changed source cells', async () => {
+  const m = await loadWpsHost({
+    Data: Array.from({ length: 100 }, (_, i) => [i]),
+  });
+  m.select(1, 1, 100, 1);
+  const range = m.sheets[0].Range,
+    item = m.sheets[0].Cells.Item;
+  let singleReads = 0;
+  let bulkReads = 0;
+  m.sheets[0].Cells.Item = (r: number, c: number) => {
+    singleReads++;
+    return item(r, c);
+  };
+  m.sheets[0].Range = (address: string) =>
+    address === 'A1:A100'
+      ? {
+          get Value2() {
+            bulkReads++;
+            return Array.from({ length: 100 }, (_, i) => [
+              item(i + 1, 1).Value2,
+            ]);
+          },
+          HasFormula: false,
+        }
+      : range(address);
+  const descriptor = m.host.beginRead('selection');
+  m.host.executeQuery(descriptor.snapshotId, 'officebridge_read_range', {
+    rangeId: 'r1',
+  });
+  singleReads = 0;
+  bulkReads = 0;
+  m.host.executeQuery(descriptor.snapshotId, 'officebridge_read_range', {
+    rangeId: 'r1',
+    rowCount: 1,
+  });
+  assert.equal(bulkReads, 1);
+  assert.equal(singleReads, 0);
+  item(50, 1).Value2 = 999;
+  assert.throws(
+    () =>
+      m.host.executeQuery(descriptor.snapshotId, 'officebridge_read_range', {
+        rangeId: 'r1',
+        rowCount: 1,
+      }),
+    /已变化/,
   );
 });

@@ -77,6 +77,22 @@ export function authorizedRange(d: WorkbookDescriptor, r: RangeDescriptor) {
       : d.ranges.some((a) => rangeWithin(r, a)))
   );
 }
+/** A tail insertion has the same physical target when anchored to the last row. */
+export function tailAppendAnchor(
+  range: RangeDescriptor | undefined,
+  row: unknown,
+): Omit<RangeDescriptor, 'id'> | undefined {
+  if (!range || range.rowCount <= 1 || row !== range.rowCount) return;
+  const startRow = range.startRow + range.rowCount - 1;
+  return {
+    sheetName: range.sheetName,
+    startRow,
+    startColumn: range.startColumn,
+    rowCount: 1,
+    columnCount: range.columnCount,
+    address: rangeAddress(startRow, range.startColumn, 1, range.columnCount),
+  };
+}
 export function validateQuestion(p: any): {
   question: string;
   options: string[];
@@ -175,7 +191,22 @@ export function readOptions(
       'fields',
       'fields 必须是不重复的数组，只接受 "values"、"formulas"、"styles"；普通取值可省略 fields，或传 ["values"]。',
     );
-  return { columns, rowOffset, rowCount, fields };
+  if (
+    params.includeAppearance !== undefined &&
+    (typeof params.includeAppearance !== 'boolean' ||
+      (params.includeAppearance && !fields.includes('styles')))
+  )
+    throw new ReadParameterError(
+      'includeAppearance',
+      'includeAppearance 必须是布尔值，开启时 fields 必须包含 styles。',
+    );
+  return {
+    columns,
+    rowOffset,
+    rowCount,
+    fields,
+    includeAppearance: params.includeAppearance === true,
+  };
 }
 export function projectRange(range: TableRange, params: Record<string, any>) {
   const o = readOptions(range, params);

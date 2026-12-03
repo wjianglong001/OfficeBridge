@@ -18,6 +18,7 @@ export class TableMcp {
         signal: AbortSignal;
         parameterErrors: number;
         blocked: boolean;
+        timing: { firstToolAt?: number; lastToolAt?: number; totalMs: number };
         onFailure?: ((message: string) => void) | undefined;
         onParameterLimit?:
           ((message: string, code: string) => void) | undefined;
@@ -27,6 +28,9 @@ export class TableMcp {
   initialized = false;
   listed = false;
   successfulCalls = 0;
+  get timing() {
+    return this.active ? { ...this.active.timing } : undefined;
+  }
   constructor() {
     this.server = createServer(async (request, response) => {
       response.setHeader('Cache-Control', 'no-store');
@@ -113,10 +117,19 @@ export class TableMcp {
             );
           if (active.blocked)
             throw new Error('本轮工具参数修正已达上限，任务已停止。');
-          const output = await active.task.run(
-            message.params?.name,
-            message.params?.arguments ?? {},
-          );
+          const started = performance.now();
+          active.timing.firstToolAt ??= started;
+          let output: unknown;
+          try {
+            output = await active.task.run(
+              message.params?.name,
+              message.params?.arguments ?? {},
+            );
+          } finally {
+            const finished = performance.now();
+            active.timing.totalMs += finished - started;
+            active.timing.lastToolAt = finished;
+          }
           if (active !== this.active || active.signal.aborted)
             throw new Error('任务已停止。');
           this.successfulCalls++;
@@ -185,6 +198,7 @@ export class TableMcp {
       signal,
       parameterErrors: 0,
       blocked: false,
+      timing: { totalMs: 0 },
       onParameterLimit,
       onFailure,
     };
