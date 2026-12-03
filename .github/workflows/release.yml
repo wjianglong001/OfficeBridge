@@ -1,4 +1,4 @@
-name: Release WPS
+name: Release OfficeBridge for Doubao
 
 on:
   push:
@@ -33,27 +33,8 @@ jobs:
           if (!(Test-Path "docs/releases/v$version.md")) { throw 'Missing release notes.' }
       - run: npm ci
       - run: npm run check
-      - run: npm run package:win
-      - run: npm run test:exe
-      - name: Install Zig 0.13.0
-        shell: pwsh
-        run: |
-          $toolchains = Join-Path $PWD '.officebridge/toolchains'
-          New-Item -ItemType Directory -Force -Path $toolchains | Out-Null
-          $archive = Join-Path $toolchains 'zig-0.13.0.zip'
-          Invoke-WebRequest 'https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip' -OutFile $archive
-          $expected = 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158'
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Zig archive checksum mismatch.' }
-          Expand-Archive -LiteralPath $archive -DestinationPath $toolchains
-      - run: node scripts/package-wps-native.mjs
-      - run: npm run test:wps-package
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OfficeBridge-WPS-${{ github.ref_name }}
-          path: |
-            release/wps/*.zip
-            release/wps/SHA256SUMS.txt
-          if-no-files-found: error
+      - run: npm run package:desktop:doubao
+      - run: npm run test:exe -- --doubao --versioned
       - name: Publish GitHub Release
         shell: pwsh
         env:
@@ -61,5 +42,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          gh release create $env:GITHUB_REF_NAME --verify-tag --title "OfficeBridge v$version · WPS" --notes-file "docs/releases/v$version.md" --latest "release/wps/OfficeBridge-WPS-$version.zip" 'release/wps/SHA256SUMS.txt'
+          $directory = "release/$version"
+          gh release create $env:GITHUB_REF_NAME --verify-tag --title "OfficeBridge v$version · 豆包版" --notes-file "docs/releases/v$version.md" --latest "$directory/OfficeBridge-Doubao.exe" "$directory/OfficeBridge-Doubao.exe.sha256" "$directory/THIRD-PARTY-NOTICES.txt"
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }
